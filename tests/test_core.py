@@ -9,7 +9,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from hunter import mail, monitor, sources, tax  # noqa: E402
+from hunter import location, mail, monitor, sources, tax  # noqa: E402
 from hunter.config import DEFAULTS, _merge  # noqa: E402
 from hunter.db import DB  # noqa: E402
 from hunter.service import docx_text, safe_name  # noqa: E402
@@ -284,6 +284,54 @@ class MailTests(unittest.TestCase):
         raw = (b"Content-Type: text/html; charset=utf-8\r\nSubject: hi\r\n\r\n"
                b"<p>Hello <b>Leo</b></p><p>Interview on Monday</p>")
         self.assertEqual(mail.body_text(email.message_from_bytes(raw)), "Hello Leo Interview on Monday")
+
+
+class LocationTests(unittest.TestCase):
+    RULE = {"enabled": True, "lat": -33.9321, "lon": 18.8602, "max_km": 60, "allow_remote": True,
+            "places": location.DEFAULT_PLACES, "region_names": ["western cape"]}
+
+    def job(self, **kw):
+        base = {"title": "Automation Engineer", "description": "PLC work on site", "location": ""}
+        base.update(kw)
+        return base
+
+    def test_distance(self):
+        self.assertAlmostEqual(location.distance_km(location.STELLENBOSCH, (-33.9249, 18.4241)), 40, delta=3)
+
+    def test_map_position_decides_when_given(self):
+        self.assertTrue(location.allowed(self.job(latitude=-33.92, longitude=18.42), self.RULE))  # Cape Town
+        self.assertFalse(location.allowed(self.job(latitude=-33.96, longitude=22.46), self.RULE))  # George
+        self.assertFalse(location.allowed(self.job(latitude=-26.2, longitude=28.04), self.RULE))  # Johannesburg
+
+    def test_place_names_without_a_map_position(self):
+        self.assertTrue(location.allowed(self.job(location="Somerset West, Western Cape"), self.RULE))
+        self.assertTrue(location.allowed(self.job(location="Western Cape"), self.RULE))
+        self.assertFalse(location.allowed(self.job(location="George, Western Cape"), self.RULE))
+        self.assertFalse(location.allowed(self.job(location="Pretoria, Tshwane"), self.RULE))
+
+    def test_remote(self):
+        self.assertTrue(location.allowed(self.job(title="Remote PLC Engineer", location="Durban"), self.RULE))
+        self.assertTrue(location.allowed(self.job(description="This is a fully remote role", location="Durban"), self.RULE))
+        self.assertFalse(location.allowed(self.job(description="Set up remote monitoring", location="Durban"), self.RULE))
+        no_remote = dict(self.RULE, allow_remote=False)
+        self.assertFalse(location.allowed(self.job(title="Remote PLC Engineer", location="Durban"), no_remote))
+
+    def test_hybrid_is_not_remote(self):
+        self.assertFalse(location.allowed(self.job(title="Hybrid Automation Technician",
+                                                   description="work from home two days", location="Klerksdorp"), self.RULE))
+        self.assertFalse(location.allowed(self.job(description="Hybrid: work from home on Fridays", location="Durban"), self.RULE))
+        self.assertTrue(location.allowed(self.job(description="Fully remote role, hybrid optional", location="Durban"), self.RULE))
+
+    def test_country_only_location_looks_in_the_advert(self):
+        self.assertTrue(location.allowed(self.job(location="South Africa", description="Based in Bellville"), self.RULE))
+        self.assertFalse(location.allowed(self.job(title="Automation Engineer (George)", location="South Africa"), self.RULE))
+        # the country's centre point must not decide it
+        self.assertTrue(location.allowed(self.job(location="South Africa", description="Office in Paarl",
+                                                  latitude=-29.0, longitude=24.0), self.RULE))
+
+    def test_rule_off_keeps_everything(self):
+        self.assertTrue(location.allowed(self.job(location="Durban"), dict(self.RULE, enabled=False)))
+        self.assertTrue(location.allowed(self.job(location="Durban"), None))
 
 
 class MiscTests(unittest.TestCase):

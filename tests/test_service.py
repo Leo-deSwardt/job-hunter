@@ -40,6 +40,7 @@ class ServiceTest(unittest.TestCase):
         self.hunter.settings["regions"] = {"South Africa": ["za"], "Remote": ["remotive"]}
         self.hunter.settings["region_order"] = ["South Africa", "Remote"]
         self.hunter.settings["gmail_address"] = "me@gmail.com"
+        self.hunter.settings["location_rules"] = {}  # location tests switch it on themselves
         cv = Path(self.tmp.name) / "cv.pdf"
         cv.write_bytes(b"%PDF test")
         self.hunter.settings["profile"].update({"name": "Leo", "cv_sa": str(cv), "cv_uk": str(cv)})
@@ -63,7 +64,7 @@ class ServiceTest(unittest.TestCase):
         search = self.hunter.settings["search"]
         fake_summaries = lambda jobs, profile: {j["id"]: {"summary": "Short summary", "fit": 4} for j in jobs}
         with mock.patch.object(sources, "fetch_adzuna",
-                               lambda c, r, s, i, k: sources.parse_adzuna(ADZUNA_SAMPLE, c, r, search)), \
+                               lambda c, r, s, i, k, **kw: sources.parse_adzuna(ADZUNA_SAMPLE, c, r, search)), \
              mock.patch.object(sources, "fetch_remotive",
                                lambda r, s: sources.parse_remotive(REMOTIVE_SAMPLE, r, s)), \
              mock.patch.object(ai, "available", lambda: True), \
@@ -128,7 +129,7 @@ class ServiceTest(unittest.TestCase):
         self.hunter.settings["regions"] = {"South Africa": ["adzuna:za"], "UK": ["adzuna:gb"]}
         self.hunter.settings["region_order"] = ["South Africa", "UK"]
         self.hunter.settings["adzuna_daily_limit"] = 2
-        with mock.patch.object(sources, "fetch_adzuna", lambda c, r, s, i, k: calls.append(c) or []), \
+        with mock.patch.object(sources, "fetch_adzuna", lambda c, r, s, i, k, **kw: calls.append(c) or []), \
              mock.patch.object(service.time, "sleep", lambda s: None):
             for _ in range(3):
                 self.hunter.refresh_jobs()
@@ -204,6 +205,52 @@ class ServiceTest(unittest.TestCase):
         self.assertAlmostEqual(service.age_days(service.datetime.now(service.timezone.utc).isoformat()), 0, places=2)
         self.assertGreater(service.age_days("2026-01-01 10:00:00"), 300)
         self.assertIsNone(service.age_days("not a date"))
+
+    def test_south_africa_location_rule(self):
+        rule = dict(config.DEFAULTS["location_rules"]["South Africa"])
+        self.hunter.settings["location_rules"] = {"South Africa": rule}
+        self.hunter.settings["regions"] = {"South Africa": ["adzuna:za"]}
+        self.hunter.settings["region_order"] = ["South Africa"]
+        self.hunter.settings["adzuna_daily_limit"] = 5
+        calls = []
+        base = {"title": "Junior Robotics Engineer", "company": {"display_name": "Co"}, "redirect_url": "u",
+                "description": "PLC and robotics", "salary_min": 300000, "salary_max": 300000,
+                "salary_is_predicted": "0", "created": "2026-12-06T09:00:00Z"}
+
+        def fake(c, r, s, i, k, **kw):
+            calls.append(kw)
+            data = {"results": [
+                dict(base, id="near", company={"display_name": "Paarl Co"}, location={"display_name": "Paarl, Western Cape"},
+                     latitude=-33.73, longitude=18.97),
+                dict(base, id="far", company={"display_name": "Jhb Co"}, location={"display_name": "Sandton, Gauteng"},
+                     latitude=-26.10, longitude=28.05),
+                dict(base, id="remote", title="Remote Robotics Engineer", company={"display_name": "Rem Co"},
+                     location={"display_name": "Johannesburg, Gauteng"}, latitude=-26.2, longitude=28.0),
+            ]}
+            return sources.parse_adzuna(data, c, r, s)
+        with mock.patch.object(sources, "fetch_adzuna", fake), mock.patch.object(service.time, "sleep", lambda s: None):
+            self.hunter.refresh_jobs()
+            self._wait()
+        self.assertEqual(calls, [{"where": "Stellenbosch", "distance_km": 60}, {"must_have": "remote"}])
+        kept = {j["id"] for j in self.hunter.db.list_jobs()}
+        self.assertEqual(kept, {"adzuna:near", "adzuna:remote"})
+
+        # Listings already saved from before the rule: far away ones go, saved ones stay
+        from hunter.db import now_iso
+        old = {"source": "Test", "region": "South Africa", "country": "za", "url": "u", "relevance": 5,
+               "description": "plc", "created": now_iso()}
+        self.hunter.db.upsert_jobs([
+            dict(old, id="pta", title="Automation Engineer", company="P24", location="Pretoria, Gauteng"),
+            dict(old, id="ct", title="Automation Engineer", company="CT", location="Bellville, Cape Town"),
+            dict(old, id="wc", title="Automation Engineer", company="WC", location="Western Cape"),
+            dict(old, id="kept", title="Automation Engineer", company="K", location="Durban"),
+        ])
+        self.hunter.db.update_job("pta", fit=5)
+        self.hunter.db.update_job("kept", status="saved")
+        self.hunter.prune()
+        left = {j["id"] for j in self.hunter.db.list_jobs()}
+        self.assertNotIn("pta", left)
+        self.assertTrue({"ct", "wc", "kept"} <= left)
 
     def test_old_settings_are_upgraded(self):
         import json
