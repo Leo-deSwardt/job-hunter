@@ -108,7 +108,7 @@
           <label>Refresh listings every (hours)<input id="s-refresh" type="number" min="1" max="48"></label>
           <label>Clear out listings older than (days)<input id="s-keep" type="number" min="7" max="120"></label>
           <label class="check"><input id="s-claude" type="checkbox"> Use Claude for summaries and cover letters</label>
-          <label class="wide">Sources per region (adzuna:za, adzuna:gb, adzuna:de and so on, reed, arbeitnow, arbeitnow_uk, remotive, jobicy)
+          <label class="wide">Sources per region (jsearch:za, careerjet:za, careerjet:gb, jooble:za, boards, adzuna:za, reed, arbeitnow, arbeitnow_uk, himalayas, remoteok, weworkremotely, remotive, jobicy)
             <span class="regions">
               <span>South Africa<input data-region="South Africa"></span>
               <span>UK<input data-region="UK"></span>
@@ -128,8 +128,22 @@
         </fieldset>
 
         <fieldset>
+          <legend>More job sources (free keys)</legend>
+          <p class="muted small">Each key is free and only unlocks searching. Sources without a key are skipped, so add whichever you like.</p>
+          <label>Google Jobs key (JSearch by OpenWeb Ninja)<input id="jsearch-key" type="password" autocomplete="off"></label>
+          <p class="muted small">Google Jobs collects adverts from PNet, Careers24, CareerJunction, LinkedIn, Indeed and company sites. The free plan has 200 searches a month, so Job Hunter does up to 6 a day. <a href="#" data-url="https://app.openwebninja.com/signup">Get a key</a> <span id="jsearch-usage"></span></p>
+          <label>Careerjet key<input id="careerjet-key" type="password" autocomplete="off"></label>
+          <p class="muted small">A big job search engine with a South African site. Sign up as a publisher and use your GitHub page as the website. <a href="#" data-url="https://www.careerjet.com/partners/">Get a key</a></p>
+          <label>Jooble key<input id="jooble-key" type="password" autocomplete="off"></label>
+          <p class="muted small">Another job search engine for South Africa. The free key has a small allowance, so Job Hunter uses 2 searches a day. <a href="#" data-url="https://za.jooble.org/api/about">Get a key</a></p>
+          <label class="wide">Company career pages to check, one per line (paste a link from Greenhouse, Lever, Ashby or Workable)<textarea id="s-boards" rows="5"></textarea></label>
+          <label class="check wide"><input id="s-alerts" type="checkbox"> Read job alert emails from PNet, CareerJunction, Careers24, Indeed and LinkedIn in Gmail and add those jobs</label>
+          <p class="muted small">Set up alerts on each site with the same email as the tracker: <a href="#" data-url="https://www.pnet.co.za/">PNet</a>, <a href="#" data-url="https://www.careerjunction.co.za/">CareerJunction</a>, <a href="#" data-url="https://www.careers24.com/jobs/alert/">Careers24</a>, <a href="#" data-url="https://za.indeed.com/">Indeed</a> and <a href="#" data-url="https://www.linkedin.com/jobs/">LinkedIn</a>.</p>
+        </fieldset>
+
+        <fieldset>
           <legend>Adzuna (South Africa)</legend>
-          <p class="muted small">New Adzuna keys get 25 test calls. Each search uses one call and South Africa uses two (jobs near home and remote jobs), so the default of 2 a day gives one full search a day. With a paid plan raise the limit and add more countries above. <a href="#" data-url="https://developer.adzuna.com/admin/access_details">Open your Adzuna dashboard</a></p>
+          <p class="muted small">Adzuna now needs a paid plan after the first 25 test calls. Each search uses one call and South Africa uses two (jobs near home and remote jobs). Many of its South African adverts lead to JobLeads, a paid site, so it matters less now. <a href="#" data-url="https://developer.adzuna.com/admin/access_details">Open your Adzuna dashboard</a></p>
           <label>App ID<input id="adzuna-id" type="password" autocomplete="off"></label>
           <label>App Key<input id="adzuna-key" type="password" autocomplete="off"></label>
           <label>Adzuna searches allowed per day<input id="s-adzuna-limit" type="number" min="0" max="500"></label>
@@ -171,7 +185,17 @@
       </div>
       <button class="tb-btn" id="m-close">&#x2715;</button>
     </div>
-    <div id="m-loading" class="loading"><div class="spinner"></div>Writing your cover letter...</div>
+    <div id="m-loading" class="loading"><div class="spinner"></div><span id="m-loading-text">Writing your cover letter...</span></div>
+    <div id="m-check" class="m-check hidden">
+      <p id="m-check-reason"></p>
+      <p class="muted small">The same job is often advertised somewhere else too. Search for it to find the employer's own advert, or carry on if you still want to apply here.</p>
+      <div class="m-actions">
+        <button class="btn" id="m-find">Find the original advert</button>
+        <div class="spacer"></div>
+        <button class="btn" id="m-cancel">Cancel</button>
+        <button class="btn primary" id="m-continue">Continue anyway</button>
+      </div>
+    </div>
     <div id="m-body" class="hidden">
       <label class="m-label">Cover letter (edit anything you like)</label>
       <textarea id="m-letter" rows="14"></textarea>

@@ -182,3 +182,9 @@ label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--t
   padding: 10px 14px; max-width: 380px; font-size: 13px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5); animation: rise 0.2s ease-out; }
 .toast.error { border-left-color: var(--red); }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.tag.warn { background: rgba(240, 160, 60, .16); color: #f0a03c; border-color: rgba(240, 160, 60, .35); }
+.m-check { padding: 6px 2px 2px; }
+.m-check #m-check-reason { font-size: 15px; line-height: 1.5; margin: 0 0 8px; }
+.update .u-links { margin-left: auto; display: flex; gap: 10px; }
+.update .u-links .link-btn { margin-left: 0; }

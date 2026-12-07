@@ -23,7 +23,12 @@ const SOURCES = {
   adzuna: ["Adzuna", "https://www.adzuna.com"], reed: ["Reed", "https://www.reed.co.uk"],
   arbeitnow: ["Arbeitnow", "https://www.arbeitnow.com"], arbeitnow_uk: ["Arbeitnow UK", "https://www.arbeitnow.co.uk"],
   remotive: ["Remotive", "https://remotive.com"], jobicy: ["Jobicy", "https://jobicy.com"],
+  jsearch: ["Google Jobs", "https://www.openwebninja.com/api/jsearch"], careerjet: ["Careerjet", "https://www.careerjet.co.za"],
+  jooble: ["Jooble", "https://za.jooble.org"], himalayas: ["Himalayas", "https://himalayas.app"],
+  remoteok: ["Remote OK", "https://remoteok.com"], weworkremotely: ["We Work Remotely", "https://weworkremotely.com"],
+  boards: ["company career pages", ""],
 };
+const KEYED = { jsearch: "has_jsearch", careerjet: "has_careerjet", jooble: "has_jooble", reed: "has_reed", adzuna: "has_adzuna" };
 const REGION_TITLE = {
   "South Africa": "South Africa", UK: "United Kingdom", Europe: "Europe", Remote: "Remote worldwide",
 };
@@ -121,10 +126,14 @@ async function loadJobs() {
     list.innerHTML = jobs.map(cardHtml).join("");
   }
   const specs = ((state.settings || {}).regions || {})[state.region] || [];
+  const st = state.settings || {};
   const names = [...new Set(specs.map(sp => {
     const kind = sp.includes(":") ? sp.split(":")[0] : (sp.length === 2 ? "adzuna" : sp);
+    if (KEYED[kind] && !st[KEYED[kind]]) return null;  // waiting for a key, so not searched yet
+    if (kind === "boards") return `<a data-goto="settings">company career pages</a>`;
     return SOURCES[kind] ? `<a data-url="${SOURCES[kind][1]}">${SOURCES[kind][0]}</a>` : esc(sp);
-  }))];
+  }).filter(Boolean))];
+  if (st.read_job_alerts && st.has_gmail) names.push("your job alert emails");
   const rule = ((state.settings || {}).location_rules || {})[state.region];
   const where = rule && rule.enabled
     ? `Showing ${rule.allow_remote !== false ? "remote jobs and " : ""}jobs within ${esc(rule.max_km)} km of ${esc(rule.home || "home")}. `
@@ -153,7 +162,8 @@ function cardHtml(j) {
       <button class="btn primary small" data-act="apply">Easy Apply</button>
       <button class="btn small" data-act="open">Open listing</button>
       <div class="spacer"></div>
-      <span class="muted small">via ${esc(j.source)}${j.via_site ? " to " + esc(j.via_site) : ""}</span>
+      ${j.paywalled ? `<span class="tag warn" title="This advert goes to ${esc(j.via_site)}, which charges to apply. Easy Apply will warn you.">Paid site</span>` : ""}
+      <span class="muted small">via ${esc(j.source)}${j.via_site && j.via_site !== j.source ? " to " + esc(j.via_site) : ""}</span>
       <button class="icon-btn" data-act="block" title="Hide every job from ${esc(j.company)}">\u2298</button>
       <button class="icon-btn${saved ? " on" : ""}" data-act="save" title="${saved ? "Unsave" : "Save"}">${saved ? "★" : "☆"}</button>
       <button class="icon-btn" data-act="${j.status === "dismissed" ? "restore" : "dismiss"}" title="${j.status === "dismissed" ? "Bring back" : "Not interested"}">${j.status === "dismissed" ? "↺" : "✕"}</button>
@@ -183,11 +193,33 @@ async function onCardClick(e) {
 /* ---------- Easy Apply ---------- */
 async function openApply(id) {
   state.modalJob = null;
+  state.checkJob = id;
   $("#modal").classList.remove("hidden");
-  $("#m-loading").classList.remove("hidden");
+  $("#m-check").classList.add("hidden");
   $("#m-body").classList.add("hidden");
-  $("#m-title").textContent = "Preparing application";
+  $("#m-loading").classList.remove("hidden");
+  $("#m-loading-text").textContent = "Checking where the application goes...";
+  $("#m-title").textContent = "Checking the link";
   $("#m-company").textContent = "";
+  const chk = await call("check_apply", id);
+  if (state.checkJob !== id) return;  // closed while checking
+  if (chk && chk.ok === false) {
+    state.checkSearch = chk.search_url;
+    $("#m-title").textContent = "This application may not go through";
+    $("#m-check-reason").textContent = chk.reason;
+    $("#m-loading").classList.add("hidden");
+    $("#m-check").classList.remove("hidden");
+    return;  // wait for Continue anyway or Cancel
+  }
+  if (chk && chk.ok === null) toast(chk.reason + " Carrying on.");
+  writeLetter(id);
+}
+
+async function writeLetter(id) {
+  $("#m-check").classList.add("hidden");
+  $("#m-loading").classList.remove("hidden");
+  $("#m-loading-text").textContent = "Writing your cover letter...";
+  $("#m-title").textContent = "Preparing application";
   const data = await call("draft_letter", id);
   if (!data) { closeModal(); return; }
   state.modalJob = data;
@@ -245,6 +277,7 @@ async function markSent() {
 function closeModal() {
   $("#modal").classList.add("hidden");
   state.modalJob = null;
+  state.checkJob = null;
 }
 
 /* ---------- tracker ---------- */
@@ -294,13 +327,17 @@ function updateHtml(u) {
       <span class="pill k-${esc(u.kind)}">${esc(KIND_TEXT[u.kind] || u.kind)}</span>
       <b>${esc(u.subject)}</b>
       <span class="muted small">${esc(u.sender)} &middot; ${esc(ago(u.received_at))}</span>
-      <button class="link-btn" data-act="ignore-update" title="Hide this email and undo any status change it made">${label}</button>
+      <span class="u-links">
+        ${u.gmail_url ? `<button class="link-btn" data-act="open-email" data-url="${esc(u.gmail_url)}" title="Open this email in Gmail">Open email</button>` : ""}
+        <button class="link-btn" data-act="ignore-update" title="Hide this email and undo any status change it made">${label}</button>
+      </span>
     </div>
     <div class="u-snip">${esc(u.snippet)}</div>
   </div>`;
 }
 
 async function onTrackerClick(e) {
+  if (e.target.closest('[data-act="open-email"]')) return;  // the page-wide link handler opens it
   const ignore = e.target.closest('[data-act="ignore-update"]');
   if (ignore) {
     const row = ignore.closest(".update");
@@ -383,6 +420,13 @@ function fillSettings() {
   $("#adzuna-id").placeholder = s.has_adzuna ? "Saved" : "Paste App ID";
   $("#adzuna-key").placeholder = s.has_adzuna ? "Saved" : "Paste App Key";
   $("#reed-key").placeholder = s.has_reed ? "Saved" : "Paste Reed API key";
+  for (const k of ["jsearch", "careerjet", "jooble"]) {
+    $(`#${k}-key`).value = "";
+    $(`#${k}-key`).placeholder = s[`has_${k}`] ? "Saved" : "Paste key";
+  }
+  $("#jsearch-usage").textContent = `Google Jobs searches used this month: ${s.jsearch_used_month || 0} of 200.`;
+  $("#s-boards").value = (s.company_boards || []).join("\n");
+  $("#s-alerts").checked = s.read_job_alerts !== false;
   $("#s-adzuna-limit").value = s.adzuna_daily_limit;
   $("#adzuna-usage").textContent = `Adzuna calls used: ${s.adzuna_used_today} today, ${s.adzuna_used_total} in total.`;
   $("#gmail-pass").placeholder = s.has_gmail ? "Saved" : "16 letter app password";
@@ -417,7 +461,12 @@ async function saveSettings() {
   rule.places = $("#loc-places").value.split("\n").map(x => x.trim()).filter(Boolean);
   s.location_rules["South Africa"] = rule;
   s.gmail_address = $("#gmail-address").value.trim();
+  s.company_boards = $("#s-boards").value.split("\n").map(x => x.trim()).filter(Boolean);
+  s.read_job_alerts = $("#s-alerts").checked;
   const secrets = {
+    jsearch_api_key: $("#jsearch-key").value.trim(),
+    careerjet_api_key: $("#careerjet-key").value.trim(),
+    jooble_api_key: $("#jooble-key").value.trim(),
     adzuna_app_id: $("#adzuna-id").value.trim(),
     adzuna_app_key: $("#adzuna-key").value.trim(),
     reed_api_key: $("#reed-key").value.trim(),
@@ -461,8 +510,7 @@ async function refreshCounts() {
   $("#last-mail").textContent = "Email: " + (st.settings.has_gmail ? (since(st.counts.last_mail_check) || "not checked yet") : "tracker off");
   const hint = $("#setup-hint");
   const missing = [];
-  if (!st.settings.has_adzuna) missing.push("your Adzuna key");
-  if (!st.settings.has_reed) missing.push("your free Reed key");
+  if (!st.settings.has_jsearch) missing.push("a free Google Jobs key");
   if (!st.settings.has_gmail) missing.push("your Gmail app password");
   if (!st.settings.profile.cv_uk && !st.settings.profile.cv_sa) missing.push("your CV files");
   hint.classList.toggle("hidden", !missing.length);
@@ -509,6 +557,9 @@ function bind() {
   $("#tracker-list").addEventListener("click", onTrackerClick);
   $("#tracker-list").addEventListener("change", onTrackerChange);
   $("#other-list").addEventListener("click", onTrackerClick);
+  $("#m-continue").addEventListener("click", () => state.checkJob && writeLetter(state.checkJob));
+  $("#m-cancel").addEventListener("click", closeModal);
+  $("#m-find").addEventListener("click", () => state.checkSearch && call("open_url", state.checkSearch));
   let timer;
   $("#search").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(loadJobs, 250); });
   $("#list-view").addEventListener("change", loadJobs);
