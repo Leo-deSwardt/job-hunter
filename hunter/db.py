@@ -120,7 +120,7 @@ class DB:
         """Untouched listings that a clean-up may remove."""
         with self.lock:
             rows = self.conn.execute(
-                "SELECT id, title, description, created, relevance, fit FROM jobs "
+                "SELECT id, region, title, location, description, created, relevance, fit FROM jobs "
                 "WHERE status='new' AND letter_path IS NULL").fetchall()
         return [dict(r) for r in rows]
 

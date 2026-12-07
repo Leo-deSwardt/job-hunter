@@ -11,6 +11,8 @@ import os
 import threading
 from pathlib import Path
 
+from .location import DEFAULT_PLACES
+
 APP_NAME = "JobHunter"
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".local" / "share"))) / APP_NAME
@@ -61,6 +63,20 @@ DEFAULTS = {
         "results_per_country": 50,
     },
     "regions": DEFAULT_REGIONS,
+    # Only keep a region's jobs if they are remote or near home. Distance uses
+    # the map position Adzuna gives; other sites are matched on place names.
+    "location_rules": {
+        "South Africa": {
+            "enabled": True,
+            "home": "Stellenbosch",
+            "lat": -33.9321,
+            "lon": 18.8602,
+            "max_km": 60,
+            "allow_remote": True,
+            "places": list(DEFAULT_PLACES),
+            "region_names": ["western cape"],
+        },
+    },
     "region_order": ["South Africa", "UK", "Europe", "Remote"],
     "hotkey": "ctrl+alt+j",
     "email_check_minutes": 30,

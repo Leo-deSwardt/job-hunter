@@ -190,11 +190,15 @@ def parse_adzuna(data, country, region, search, min_relevance=None):
             "relevance": score,
             "contact_email": find_email(desc),
             "created": r.get("created"),
+            "latitude": r.get("latitude"),
+            "longitude": r.get("longitude"),
         })
     return jobs
 
 
-def fetch_adzuna(country, region, search, app_id, app_key):
+def fetch_adzuna(country, region, search, app_id, app_key, where=None, distance_km=None, must_have=None):
+    """One Adzuna search. `where` and `distance_km` limit it to an area;
+    `must_have` adds words every result must contain (e.g. "remote")."""
     params = {
         "app_id": app_id,
         "app_key": app_key,
@@ -204,6 +208,12 @@ def fetch_adzuna(country, region, search, app_id, app_key):
         "sort_by": "relevance",
         "content-type": "application/json",
     }
+    if where:
+        params["where"] = where
+        if distance_km:
+            params["distance"] = int(distance_km)
+    if must_have:
+        params["what_and"] = must_have
     data = http_json(ADZUNA_URL.format(country=country), params)
     return parse_adzuna(data, country, region, search)
 

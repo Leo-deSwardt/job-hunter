@@ -14,7 +14,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ai, config, mail, monitor, sources
+from . import ai, config, location, mail, monitor, sources
 from .db import DB, now_iso
 
 log = logging.getLogger("job_hunter")
@@ -219,6 +219,10 @@ class JobHunter:
     # Minimum hours between fetches, even when you press refresh (their fair use rules)
     MIN_GAP_HOURS = {"remotive": 1, "jobicy": 1}
 
+    def location_rule(self, region):
+        rule = (self.settings.get("location_rules") or {}).get(region)
+        return rule if rule and rule.get("enabled") else None
+
     def adzuna_usage(self):
         today = datetime.now().strftime("%Y-%m-%d")
         return int(self.db.get_meta(f"adzuna_calls_{today}", 0)), int(self.db.get_meta("adzuna_calls_total", 0))
@@ -245,19 +249,33 @@ class JobHunter:
             if not (app_id and app_key):
                 problems.append("Add your Adzuna key in Settings for South African jobs")
                 return []
-            used_today, _ = self.adzuna_usage()
+            rule = self.location_rule(region)
+            if rule:
+                # Two searches: jobs near home, and remote jobs anywhere in the country
+                searches = [("near " + rule.get("home", "home"),
+                             dict(where=rule.get("home"), distance_km=rule.get("max_km", 60))),
+                            ("remote", dict(must_have="remote"))]
+                if not rule.get("allow_remote", True):
+                    searches = searches[:1]
+            else:
+                searches = [("", {})]
             limit = int(s.get("adzuna_daily_limit", 2))
-            if used_today >= limit:
-                notes.append(f"Adzuna: daily limit of {limit} searches reached, so {arg.upper()} waits until tomorrow")
-                return []
-            self._count_adzuna_call()
-            try:
-                return sources.fetch_adzuna(arg, region, search, app_id, app_key)
-            except urllib.error.HTTPError as exc:
-                if exc.code in (401, 403, 429):
-                    raise RuntimeError(f"Adzuna said no (code {exc.code}). Your test calls may be used up. "
-                                       "Pick a plan on developer.adzuna.com or remove adzuna:za in Settings") from exc
-                raise
+            jobs = []
+            for label, extra in searches:
+                used_today, _ = self.adzuna_usage()
+                if used_today >= limit:
+                    notes.append(f"Adzuna: daily limit of {limit} searches reached, so {arg.upper()} "
+                                 f"{label} waits until tomorrow".replace("  ", " "))
+                    break
+                self._count_adzuna_call()
+                try:
+                    jobs += sources.fetch_adzuna(arg, region, search, app_id, app_key, **extra)
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403, 429):
+                        raise RuntimeError(f"Adzuna said no (code {exc.code}). Your test calls may be used up. "
+                                           "Pick a plan on developer.adzuna.com or remove adzuna:za in Settings") from exc
+                    raise
+            return jobs
         if kind == "reed":
             key = config.get_secret("reed_api_key")
             if not key:
@@ -287,6 +305,9 @@ class JobHunter:
         keep_days = float(search.get("keep_days", 45))
         drop = []
         for job in self.db.prune_candidates():
+            if not location.allowed(job, self.location_rule(job["region"])):
+                drop.append(job["id"])  # where you'd work beats a good fit score
+                continue
             score = sources.relevance(job["title"], job["description"], search)
             age = age_days(job["created"])
             strong = (job.get("fit") or 0) >= 4 and not sources.excluded(job["title"], search)
@@ -311,7 +332,10 @@ class JobHunter:
                 label = self.SOURCE_NAMES.get(kind, kind) + (f" {arg.upper()}" if arg else "")
                 self.emit("progress", f"Searching {region}: {label}")
                 try:
-                    found += len(self.db.upsert_jobs(self._fetch(kind, arg, region, notes, problems)))
+                    jobs = self._fetch(kind, arg, region, notes, problems)
+                    rule = self.location_rule(region)
+                    jobs = [j for j in jobs if location.allowed(j, rule)]
+                    found += len(self.db.upsert_jobs(jobs))
                 except Exception as exc:
                     log.warning("source %s failed: %s", spec, exc)
                     problems.append(f"{label}: {exc}")
