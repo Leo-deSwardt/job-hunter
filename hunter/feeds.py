@@ -186,10 +186,15 @@ def parse_jsearch(data, country, region, search):
         score = keep(title, desc, search)
         if score is None:
             continue
-        options = r.get("apply_options") or []
-        direct = next((o for o in options if o.get("is_direct") and o.get("apply_link")), None)
-        url = (direct or {}).get("apply_link") or r.get("job_apply_link") or r.get("job_google_link")
-        via = (direct or {}).get("publisher") or r.get("job_publisher")
+        # Google lists every site the advert is on. Prefer the employer's own
+        # page, then any site that isn't a paywall, so applications get through.
+        options = [o for o in r.get("apply_options") or [] if o.get("apply_link")]
+        paid = lambda o: sources.redirect_blocked(o.get("publisher"), search) or \
+            sources.redirect_blocked(o.get("apply_link"), search)
+        ranked = sorted(options, key=lambda o: (paid(o), not o.get("is_direct")))
+        best = ranked[0] if ranked else {}
+        url = best.get("apply_link") or r.get("job_apply_link") or r.get("job_google_link")
+        via = best.get("publisher") or r.get("job_publisher")
         place = ", ".join(p for p in (r.get("job_city"), r.get("job_state"),
                                       COUNTRY_NAMES.get((r.get("job_country") or "").lower(), r.get("job_country")))
                           if p)
