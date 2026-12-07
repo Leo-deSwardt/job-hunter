@@ -118,8 +118,17 @@
         </fieldset>
 
         <fieldset>
+          <legend>Where you'll work in South Africa</legend>
+          <p class="muted small">South African jobs are only kept if they're remote or close to home. Distance uses the job's map position when the site gives one, otherwise the place names below.</p>
+          <label class="check"><input id="loc-on" type="checkbox"> Only show remote jobs or jobs near<span id="loc-home">home</span></label>
+          <label class="check"><input id="loc-remote" type="checkbox"> Include remote jobs anywhere in South Africa</label>
+          <label>Furthest distance from home (km)<input id="loc-km" type="number" min="5" max="500"></label>
+          <label class="wide">Places that count as near, one per line<textarea id="loc-places" rows="5"></textarea></label>
+        </fieldset>
+
+        <fieldset>
           <legend>Adzuna (South Africa)</legend>
-          <p class="muted small">New Adzuna keys get 25 test calls. Each search of one country uses one call, so Job Hunter only searches as many times a day as you allow here. With a paid plan raise the limit and add more countries above. <a href="#" data-url="https://developer.adzuna.com/admin/access_details">Open your Adzuna dashboard</a></p>
+          <p class="muted small">New Adzuna keys get 25 test calls. Each search uses one call and South Africa uses two (jobs near home and remote jobs), so the default of 2 a day gives one full search a day. With a paid plan raise the limit and add more countries above. <a href="#" data-url="https://developer.adzuna.com/admin/access_details">Open your Adzuna dashboard</a></p>
           <label>App ID<input id="adzuna-id" type="password" autocomplete="off"></label>
           <label>App Key<input id="adzuna-key" type="password" autocomplete="off"></label>
           <label>Adzuna searches allowed per day<input id="s-adzuna-limit" type="number" min="0" max="500"></label>

@@ -124,7 +124,11 @@ async function loadJobs() {
     const kind = sp.includes(":") ? sp.split(":")[0] : (sp.length === 2 ? "adzuna" : sp);
     return SOURCES[kind] ? `<a data-url="${SOURCES[kind][1]}">${SOURCES[kind][0]}</a>` : esc(sp);
   }))];
-  $("#source-credit").innerHTML = (names.length ? "Listings from " + names.join(", ") + ". " : "")
+  const rule = ((state.settings || {}).location_rules || {})[state.region];
+  const where = rule && rule.enabled
+    ? `Showing ${rule.allow_remote !== false ? "remote jobs and " : ""}jobs within ${esc(rule.max_km)} km of ${esc(rule.home || "home")}. `
+    : "";
+  $("#source-credit").innerHTML = where + (names.length ? "Listings from " + names.join(", ") + ". " : "")
     + "Click a job to see it on the original site. Pay after tax is an estimate.";
 }
 
@@ -348,6 +352,12 @@ function fillSettings() {
   $$("[data-region]").forEach(el => {
     if (el.tagName === "INPUT") el.value = (s.regions[el.dataset.region] || []).join(", ");
   });
+  const rule = (s.location_rules || {})["South Africa"] || {};
+  $("#loc-on").checked = !!rule.enabled;
+  $("#loc-remote").checked = rule.allow_remote !== false;
+  $("#loc-km").value = rule.max_km || 60;
+  $("#loc-home").textContent = rule.home || "home";
+  $("#loc-places").value = (rule.places || []).join("\n");
   $("#gmail-address").value = s.gmail_address || "";
   $("#adzuna-id").value = ""; $("#adzuna-key").value = ""; $("#gmail-pass").value = ""; $("#reed-key").value = "";
   $("#adzuna-id").placeholder = s.has_adzuna ? "Saved" : "Paste App ID";
@@ -378,6 +388,13 @@ async function saveSettings() {
   $$("input[data-region]").forEach(el => {
     s.regions[el.dataset.region] = el.value.split(/[\s,]+/).map(x => x.trim().toLowerCase()).filter(Boolean);
   });
+  s.location_rules = s.location_rules || {};
+  const rule = s.location_rules["South Africa"] || {};
+  rule.enabled = $("#loc-on").checked;
+  rule.allow_remote = $("#loc-remote").checked;
+  rule.max_km = Math.max(5, +$("#loc-km").value || 60);
+  rule.places = $("#loc-places").value.split("\n").map(x => x.trim()).filter(Boolean);
+  s.location_rules["South Africa"] = rule;
   s.gmail_address = $("#gmail-address").value.trim();
   const secrets = {
     adzuna_app_id: $("#adzuna-id").value.trim(),
