@@ -28,6 +28,15 @@ GENERIC_WORDS = {
 }
 STATUS_FOR_KIND = {"interview": "interview", "assessment": "interview", "offer": "offer", "rejection": "rejected"}
 
+# Job ad sites that send marketing mail which mentions jobs you looked at.
+# Their emails are never treated as replies from an employer.
+IGNORE_SENDERS = ["jobleads", "jobbi"]
+
+
+def sender_ignored(sender, words):
+    s = (sender or "").lower().replace(" ", "")
+    return any(w.lower().replace(" ", "") in s for w in words if w and w.strip())
+
 
 def classify(subject, body):
     text = f"{subject}\n{body}".lower()
@@ -43,28 +52,35 @@ def company_tokens(company):
 
 
 def match_application(msg, applications):
-    """Return the job id this email is about, or None."""
+    """Return the job id this email is about, or None.
+
+    The sender or the subject must point at the job (the company name or the
+    job title). Mentions only in the body are not enough, because job sites
+    send marketing mail that repeats the jobs you looked at."""
     sender = (msg.get("sender") or "").lower()
     subject = (msg.get("subject") or "").lower()
     body = (msg.get("body") or "").lower()[:4000]
     best, best_score = None, 0
     for job in applications:
-        score = 0
+        head = body_score = 0
         tokens = company_tokens(job.get("company"))
         if tokens and all(t in sender or t in subject for t in tokens[:2]):
-            score += 3
+            head += 3
         elif tokens and any(t in sender for t in tokens):
-            score += 2
+            head += 2
         elif tokens and all(t in body for t in tokens[:2]):
-            score += 1
+            body_score += 1
         title = (job.get("title") or "").lower()
         if title and len(title) > 6 and title in subject:
-            score += 2
+            head += 2
         elif title and len(title) > 6 and title in body:
-            score += 1
+            body_score += 1
+        if head < 2:
+            continue
+        score = head + body_score
         if score > best_score:
             best, best_score = job["id"], score
-    return best if best_score >= 2 else None
+    return best
 
 
 def is_linkedin(msg):
@@ -87,24 +103,26 @@ def snippet(body, limit=280):
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
-def process(messages, db):
+def process(messages, db, ignore_senders=IGNORE_SENDERS):
     """Store relevant messages as updates and move application statuses on.
     Returns a list of new update dicts (for notifications)."""
     applications = db.applications()
     new = []
     for msg in messages:
+        if sender_ignored(msg.get("sender"), ignore_senders):
+            continue
         job_id = match_application(msg, applications)
         if not is_relevant(msg, job_id):
             continue
         kind = classify(msg.get("subject"), msg.get("body"))
         source = "linkedin" if is_linkedin(msg) else "gmail"
+        job = db.get_job(job_id) if job_id else None
+        prev = job.get("status") if job else None
         if db.add_update(job_id, source, msg.get("date"), msg.get("sender"), msg.get("subject"),
-                         snippet(msg.get("body")), kind, msg.get("msg_id")):
-            if job_id and kind in STATUS_FOR_KIND:
-                job = db.get_job(job_id)
-                # Never move an offer back to interview or rejected by mistake
-                if job and job.get("status") != "offer":
-                    db.update_job(job_id, status=STATUS_FOR_KIND[kind])
+                         snippet(msg.get("body")), kind, msg.get("msg_id"), prev_status=prev):
+            # Never move an offer back to interview or rejected by mistake
+            if job and kind in STATUS_FOR_KIND and prev != "offer":
+                db.update_job(job_id, status=STATUS_FOR_KIND[kind])
             new.append({"job_id": job_id, "kind": kind, "subject": msg.get("subject"),
                         "sender": msg.get("sender"), "source": source})
     return new

@@ -21,7 +21,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_region ON jobs(region, status);
 CREATE TABLE IF NOT EXISTS updates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT, source TEXT, received_at TEXT, sender TEXT, subject TEXT,
-    snippet TEXT, kind TEXT, seen INTEGER DEFAULT 0, msg_id TEXT UNIQUE
+    snippet TEXT, kind TEXT, seen INTEGER DEFAULT 0, msg_id TEXT UNIQUE,
+    prev_status TEXT                -- job status before this email changed it, so it can be undone
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -43,6 +44,9 @@ class DB:
             cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
             if "via_site" not in cols:  # added Dec 2026: where an Adzuna link really goes
                 self.conn.execute("ALTER TABLE jobs ADD COLUMN via_site TEXT")
+            ucols = {r["name"] for r in self.conn.execute("PRAGMA table_info(updates)")}
+            if "prev_status" not in ucols:  # added Dec 2026: lets a wrong match be undone
+                self.conn.execute("ALTER TABLE updates ADD COLUMN prev_status TEXT")
             self.conn.commit()
 
     # --- meta ---
@@ -160,13 +164,13 @@ class DB:
         return [dict(r) for r in rows]
 
     # --- updates ---
-    def add_update(self, job_id, source, received_at, sender, subject, snippet, kind, msg_id):
+    def add_update(self, job_id, source, received_at, sender, subject, snippet, kind, msg_id, prev_status=None):
         with self.lock:
             try:
                 self.conn.execute(
-                    "INSERT INTO updates(job_id, source, received_at, sender, subject, snippet, kind, msg_id) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                    (job_id, source, received_at, sender, subject, snippet, kind, msg_id))
+                    "INSERT INTO updates(job_id, source, received_at, sender, subject, snippet, kind, msg_id, "
+                    "prev_status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job_id, source, received_at, sender, subject, snippet, kind, msg_id, prev_status))
                 self.conn.commit()
                 return True
             except sqlite3.IntegrityError:
@@ -181,8 +185,29 @@ class DB:
     def unmatched_updates(self, limit=50):
         with self.lock:
             rows = self.conn.execute(
-                "SELECT * FROM updates WHERE job_id IS NULL ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
+                "SELECT * FROM updates WHERE job_id IS NULL AND kind != 'ignored' "
+                "ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
+
+    def get_update(self, update_id):
+        with self.lock:
+            row = self.conn.execute("SELECT * FROM updates WHERE id=?", (update_id,)).fetchone()
+        return dict(row) if row else None
+
+    def hide_update(self, update_id):
+        """Unlink an email from its job and hide it. The row stays so the
+        same email is not picked up again on the next Gmail check."""
+        with self.lock:
+            self.conn.execute("UPDATE updates SET job_id=NULL, kind='ignored', seen=1 WHERE id=?", (update_id,))
+            self.conn.commit()
+
+    def updates_from(self, sender_words):
+        """Visible updates whose sender contains any of the given words."""
+        words = [w.lower().replace(" ", "") for w in sender_words if w and w.strip()]
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM updates WHERE kind != 'ignored'").fetchall()
+        return [dict(r) for r in rows
+                if any(w in (r["sender"] or "").lower().replace(" ", "") for w in words)]
 
     def unseen_count(self):
         with self.lock:

@@ -192,6 +192,7 @@ class JobHunter:
             time.sleep(20)  # let the window settle first
             try:
                 self.prune()
+                self._clean_updates()
                 self._check_saved_landings()
             except Exception:
                 log.exception("clean-up failed")
@@ -531,8 +532,34 @@ class JobHunter:
         messages = mail.fetch_new(address, password, last_uid=last_uid)
         if messages:
             self.db.set_meta("last_uid", max(m["uid"] for m in messages))
-        new = monitor.process(messages, self.db)
+        new = monitor.process(messages, self.db, ignore_senders=self._ignored_senders())
         self.emit("updates", new)
+
+    def _ignored_senders(self):
+        sites = self.settings.get("search", {}).get("blocked_redirects", [])
+        return list(dict.fromkeys(monitor.IGNORE_SENDERS + [s for s in sites if s and s.strip()]))
+
+    def ignore_update(self, update_id):
+        """The "Not about this job" button: hide the email and undo the status
+        change it made, unless another email still backs that status up."""
+        u = self.db.get_update(update_id)
+        if not u:
+            return False
+        self.db.hide_update(update_id)
+        job_id, made = u.get("job_id"), monitor.STATUS_FOR_KIND.get(u.get("kind"))
+        if job_id and made:
+            job = self.db.get_job(job_id)
+            backed = any(monitor.STATUS_FOR_KIND.get(x.get("kind")) == made for x in self.db.updates_for(job_id))
+            if job and job.get("status") == made and not backed:
+                self.db.update_job(job_id, status=u.get("prev_status") or "applied")
+        self.emit("counts", self.counts())
+        return True
+
+    def _clean_updates(self):
+        """Undo matches made by emails from job ad sites (older versions let
+        their marketing mail through)."""
+        for u in self.db.updates_from(self._ignored_senders()):
+            self.ignore_update(u["id"])
 
     def tracker(self):
         apps = self.db.applications()
