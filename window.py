@@ -75,6 +75,10 @@ class JSApi:
         return self._hunter.block_company(company)
 
     @safe
+    def check_apply(self, job_id):
+        return self._hunter.check_apply(job_id)
+
+    @safe
     def ignore_update(self, update_id):
         return self._hunter.ignore_update(int(update_id))
 
@@ -127,7 +131,7 @@ class JSApi:
 
     @safe
     def open_url(self, url):
-        if url:
+        if url and str(url).startswith(("https://", "http://")):
             webbrowser.open(url)
         return True
 
