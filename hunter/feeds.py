@@ -69,8 +69,16 @@ def request(url, params=None, headers=None, data=None, timeout=30):
         body = json.dumps(data).encode("utf-8")
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, headers=h, method="POST" if body else "GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        # Keep the site's own words about what went wrong (e.g. "not subscribed")
+        try:
+            exc.detail = sources.clean_text(exc.read(400).decode("utf-8", "replace"))[:200]
+        except Exception:
+            exc.detail = ""
+        raise
 
 
 def request_json(url, **kw):
@@ -213,8 +221,8 @@ def fetch_jsearch(country, region, search, api_key, query, remote=False):
             return parse_jsearch(data, country, region, search)
         except urllib.error.HTTPError as exc:
             last = exc
-            if exc.code != 404:
-                raise
+            if exc.code not in (403, 404):
+                raise  # 403 or 404 on the newer address: try the older one before giving up
     raise last
 
 

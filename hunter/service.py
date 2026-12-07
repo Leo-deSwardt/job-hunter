@@ -274,8 +274,10 @@ class JobHunter:
 
     @staticmethod
     def _key_error(name, exc):
+        detail = getattr(exc, "detail", "")
         if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
-            return RuntimeError(f"{name} said no (code {exc.code}). Check the key in Settings")
+            why = f" They said: {detail}" if detail else ""
+            return RuntimeError(f"{name} said no (code {exc.code}). Check the key in Settings.{why}")
         if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
             return RuntimeError(f"{name}: this month's free searches are used up")
         return exc
