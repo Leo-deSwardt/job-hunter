@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Personal data (the app keeps its data in %LOCALAPPDATA%\JobHunter,
+# but never commit a personal profile or anything copied here by hand)
+my_profile.json
+*.db
+*.log
+settings.json
+applications/
+
+# Secrets
+.env
+
+# OS / editor
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
