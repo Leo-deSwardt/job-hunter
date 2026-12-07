@@ -10,6 +10,7 @@ A Windows tray app that finds jobs for you, shows the pay before and after tax, 
 
 - **Listings by region**: South Africa, UK, Europe and remote jobs worldwide, each in its own tab, from Adzuna, Reed, Arbeitnow, Remotive and Jobicy. New listings are fetched every 6 hours (or when you press refresh).
 - **Short summaries and a fit score**: Claude (Haiku, to save your plan) reads every listing in the background and writes a two line summary plus a 1 to 5 fit score for your profile. Sort by best match, newest or highest pay.
+- **Only jobs you'd take**: each region can have a location rule. South Africa is set to remote jobs anywhere in the country, or jobs within 60 km of Stellenbosch (Cape Town and the Winelands). Adzuna searches near home and for remote work separately, distance comes from each listing's map position, and hybrid jobs far away don't count as remote. Change the town list and distance in Settings.
 - **Less noise**: listings must have a search word in the title (or be a junior role that mentions one). Senior roles sink out of the list, titles with words you never want (AI rating gigs, sales and so on) are hidden, and untouched listings older than 45 days are cleared out. Anything Claude rated 4 or 5 always stays. All of this is editable in Settings.
 - **Pay before and after tax**: monthly gross and take-home pay. South Africa uses the SARS 2026/27 tables plus UIF. The UK uses 2026/27 income tax and National Insurance. Europe uses the OECD average tax rate for that country, so it is marked as a rough estimate.
 - **Click a job to open it** where it was posted.
@@ -62,6 +63,7 @@ hotkey.py            global show/hide hotkey
 hunter/
   service.py         refresh, summaries, Easy Apply, tracker, timers
   sources.py         Adzuna, Reed, Arbeitnow, Remotive and Jobicy
+  location.py        remote or near-home rule per region
   tax.py             before and after tax
   ai.py              Claude Code CLI helpers with fallbacks
   mail.py            Gmail IMAP drafts and inbox reading
