@@ -23,16 +23,28 @@ LOG_PATH = DATA_DIR / "job_hunter.log"
 PROFILE_SEED = BASE_DIR / "my_profile.json"  # optional, git-ignored
 KEYRING_SERVICE = "JobHunter"
 
-# Region tab -> sources (see hunter/sources.py). Adzuna only covers South
-# Africa by default because new Adzuna keys get just 25 test calls. With a
-# paid Adzuna plan add e.g. adzuna:gb to UK and adzuna:de adzuna:nl to Europe.
+# Region tab -> sources (see hunter/sources.py and hunter/feeds.py). Sources
+# that need a key are skipped until you add it in Settings. Adzuna is now a
+# paid service (new keys get 25 test calls), so it is capped at 2 a day.
 DEFAULT_REGIONS = {
-    "South Africa": ["adzuna:za"],
-    "UK": ["reed", "arbeitnow_uk"],
+    "South Africa": ["jsearch:za", "careerjet:za", "jooble:za", "boards", "adzuna:za"],
+    "UK": ["reed", "careerjet:gb", "arbeitnow_uk"],
     "Europe": ["arbeitnow"],
-    "Remote": ["remotive", "jobicy"],
+    "Remote": ["himalayas", "remoteok", "weworkremotely", "remotive", "jobicy"],
 }
-SETTINGS_VERSION = 3
+# Sources added in settings version 4, merged into older saved settings
+NEW_IN_V4 = {
+    "South Africa": ["jsearch:za", "careerjet:za", "jooble:za", "boards"],
+    "UK": ["careerjet:gb"],
+    "Remote": ["himalayas", "remoteok", "weworkremotely"],
+}
+# Company career pages checked for jobs (the "boards" source). These South
+# African employers had open roles on these pages in December 2026.
+DEFAULT_BOARDS = [
+    "greenhouse:knowbe4", "greenhouse:luno", "ashby:ozow", "greenhouse:offerzen",
+    "workable:hyperiondev", "greenhouse:2u",
+]
+SETTINGS_VERSION = 4
 
 DEFAULTS = {
     "profile": {
@@ -49,19 +61,19 @@ DEFAULTS = {
             "scada", "iot", "control systems",
         ],
         "junior_words": ["junior", "graduate", "entry level", "entry-level", "intern", "trainee", "apprentice"],
-        "senior_words": ["senior", "sr", "lead", "principal", "staff", "head of", "director", "manager",
+        "senior_words": ["senior", "sr", "snr", "lead", "principal", "staff", "head of", "director", "manager",
                          "architect", "chief", "vp"],
         # Titles with any of these words are never shown (AI rating gigs, sales and so on)
         "exclude_words": ["rater", "evaluator", "reviewer", "annotator", "annotation", "labeller", "labeler",
                           "ai trainer", "transcriber", "transcription", "flexible hours", "sales", "telesales",
                           "account executive", "business development", "recruiter", "recruitment consultant",
                           "commission only"],
-        # 3 = a search word in the title, or a junior role that mentions one
-        # Companies whose ads you never want. In Dec 2026 every Placements24 ad on
-        # Adzuna South Africa led to JobLeads (a paid site) instead of the employer.
-        "exclude_companies": ["Placements24"],
-        # Sites an advert may bounce you to that lock applying behind a paywall
+        # Companies whose ads you never want (the hide button on a job adds to this)
+        "exclude_companies": [],
+        # Sites that lock applying behind a paywall. Their adverts still show,
+        # but Easy Apply warns you before you apply through them.
         "blocked_redirects": ["Jobbi", "JobLeads"],
+        # 3 = a search word in the title, or a junior role that mentions one
         "min_relevance": 3,
         "keep_days": 45,  # unanswered listings older than this are cleared out (Claude's 4 and 5 stay)
         "max_days_old": 14,
@@ -88,6 +100,11 @@ DEFAULTS = {
     "job_refresh_hours": 6,
     "remotive_refresh_hours": 12,
     "adzuna_daily_limit": 2,  # Adzuna calls per day; raise it on a paid plan
+    "jsearch_daily_limit": 6,  # the free JSearch plan has 200 searches a month
+    "jooble_daily_limit": 2,  # free Jooble keys have a small allowance
+    "careerjet_per_refresh": 4,
+    "company_boards": list(DEFAULT_BOARDS),
+    "read_job_alerts": True,  # turn job alert emails from PNet, LinkedIn and others into listings
     "gmail_address": "",
     "use_claude": True,
 }
@@ -139,6 +156,20 @@ def load_settings():
             old = settings["search"].get("senior_words", [])
             settings["search"]["senior_words"] = list(dict.fromkeys(
                 DEFAULTS["search"]["senior_words"] + [w.strip() for w in old if w.strip()]))
+            changed = True
+        if data and data.get("settings_version", 1) < 4:
+            # Version 4 added more sources and shows paywalled adverts with a
+            # warning instead of hiding them
+            for region, specs in NEW_IN_V4.items():
+                have = settings["regions"].setdefault(region, [])
+                for spec in specs:
+                    if spec not in have:
+                        have.insert(len(have) - 1 if region == "South Africa" and "adzuna:za" in have else len(have),
+                                    spec)
+            settings["search"]["exclude_companies"] = [
+                c for c in settings["search"].get("exclude_companies", []) if c.strip().lower() != "placements24"]
+            if "snr" not in settings["search"].get("senior_words", []):
+                settings["search"].setdefault("senior_words", []).append("snr")
             changed = True
         settings["settings_version"] = SETTINGS_VERSION
         if changed:

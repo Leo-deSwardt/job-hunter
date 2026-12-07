@@ -9,6 +9,10 @@
   remotive      Remotive remote jobs, no key. Fetched at most every 12 hours
   jobicy        Jobicy remote jobs, no key. Polled at most once an hour
 
+More sources (Google Jobs, Careerjet, Jooble, company career pages,
+Himalayas, Remote OK, We Work Remotely) live in feeds.py, and job alert
+emails are read in alerts.py.
+
 Every listing keeps its original link and shows which site it came from,
 as Remotive and Jobicy ask.
 """
@@ -16,6 +20,7 @@ import base64
 import html
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -159,6 +164,60 @@ def landing_site(url, timeout=15):
 def redirect_blocked(site, search):
     s = (site or "").lower()
     return bool(s) and any(b.lower().strip() in s for b in search.get("blocked_redirects", []) if b.strip())
+
+
+# ---------- will an application go through? ----------
+
+CLOSED_PHRASES = ["no longer available", "no longer accepting applications", "this job has expired",
+                  "job has expired", "vacancy has expired", "advert has expired", "listing has expired",
+                  "position has been filled", "this job is closed", "job is no longer", "applications have closed",
+                  "this job is no longer", "job posting has expired", "no longer open"]
+# Sites that block automatic checks. Applying there is normal, so they count as fine.
+TRUSTED_HOSTS = ["linkedin.com", "indeed.com", "pnet.co.za", "careerjunction.co.za", "careers24.com",
+                 "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com",
+                 "myworkdayjobs.com", "successfactors", "offerzen.com", "himalayas.app", "remoteok.com",
+                 "weworkremotely.com", "reed.co.uk"]
+
+
+def _host(url):
+    return urllib.parse.urlparse(url or "").netloc.lower().removeprefix("www.")
+
+
+def check_link(url, search, timeout=15):
+    """Look at where a job link really ends up before you apply.
+    Returns {"ok": True/False/None, "site": name, "reason": text}. ok is None
+    when it couldn't be checked."""
+    if not url:
+        return {"ok": None, "site": "", "reason": "This listing has no link to check."}
+    host = _host(url)
+    if any(t in host for t in ("linkedin.com",)):
+        # LinkedIn doesn't allow automatic page reads, and applying there works
+        return {"ok": True, "site": "LinkedIn", "reason": "Applies on LinkedIn."}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/html,*/*",
+                                                   "Accept-Language": "en-ZA,en;q=0.9"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final = resp.geturl()
+            page = resp.read(150_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 410):
+            return {"ok": False, "site": host, "reason": "The advert has been taken down (the page is gone)."}
+        if any(t in host for t in TRUSTED_HOSTS):
+            return {"ok": True, "site": host, "reason": f"Applies on {host}."}
+        return {"ok": None, "site": host, "reason": f"Couldn't check the link (error {exc.code})."}
+    except Exception:
+        return {"ok": None, "site": host, "reason": "Couldn't reach the site to check the link."}
+    named = parse_landing(page)  # Adzuna's "redirected to <b>Site</b>" page
+    final_host = _host(final)
+    site = named or final_host or host
+    if redirect_blocked(site, search) or redirect_blocked(final_host, search) or "jobleads." in final_host:
+        return {"ok": False, "site": site,
+                "reason": f"This advert sends you to {site}, a paid job site. Applying there needs a paid "
+                          "subscription and won't reach the employer."}
+    text = clean_text(page).lower()
+    if any(p in text for p in CLOSED_PHRASES):
+        return {"ok": False, "site": site, "reason": f"The advert on {site} says the job is closed."}
+    return {"ok": True, "site": site, "reason": f"Goes to {site}."}
 
 
 def min_score(search):

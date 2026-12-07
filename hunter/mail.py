@@ -6,6 +6,7 @@ import imaplib
 import mimetypes
 import re
 import time
+import urllib.parse
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
@@ -73,6 +74,31 @@ def decode(value):
         return str(value)
 
 
+def html_part(msg, limit=300_000):
+    """The HTML version of a message, if it has one (job alert emails do)."""
+    for part in msg.walk() if msg.is_multipart() else [msg]:
+        if part.get_content_type() == "text/html" and not part.get_filename():
+            try:
+                payload = part.get_payload(decode=True) or b""
+                return payload.decode(part.get_content_charset() or "utf-8", "replace")[:limit]
+            except Exception:
+                return ""
+    return ""
+
+
+GM_ID_RE = re.compile(rb"X-GM-MSGID (\d+)")
+
+
+def gmail_link(address, gmail_id=None, message_id=None):
+    """A link that opens the email in Gmail, in the right account."""
+    base = "https://mail.google.com/mail/?authuser=" + urllib.parse.quote(address or "", safe="@")
+    if gmail_id:
+        return f"{base}#all/{gmail_id}"
+    if message_id:
+        return f"{base}#search/" + urllib.parse.quote("rfc822msgid:" + message_id.strip())
+    return base
+
+
 def body_text(msg, limit=6000):
     """Plain text of a message (HTML stripped if there is no text part)."""
     from .sources import clean_text
@@ -116,9 +142,10 @@ def fetch_new(address, app_password, last_uid=None, days_back=14, max_messages=2
                 m = re.search(rb"RFC822\.SIZE (\d+)", raw)
                 size = int(m.group(1)) if m else 0
             part = "BODY.PEEK[]" if size <= max_bytes else "BODY.PEEK[HEADER]"
-            typ, msg_data = imap.uid("fetch", str(uid), f"({part})")
+            typ, msg_data = imap.uid("fetch", str(uid), f"(X-GM-MSGID {part})")
             if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
                 continue
+            gm = GM_ID_RE.search(msg_data[0][0] or b"")
             msg = email.message_from_bytes(msg_data[0][1])
             try:
                 received = parsedate_to_datetime(msg.get("Date")).isoformat()
@@ -131,6 +158,8 @@ def fetch_new(address, app_password, last_uid=None, days_back=14, max_messages=2
                 "subject": decode(msg.get("Subject")),
                 "date": received,
                 "body": body_text(msg) if part == "BODY.PEEK[]" else "",
+                "html": html_part(msg) if part == "BODY.PEEK[]" else "",
+                "gmail_id": format(int(gm.group(1)), "x") if gm else None,
             })
     finally:
         try:

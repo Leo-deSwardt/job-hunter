@@ -9,16 +9,16 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import webbrowser
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ai, config, location, mail, monitor, sources
+from . import ai, alerts, config, feeds, location, mail, monitor, sources
 from .db import DB, now_iso
 
 log = logging.getLogger("job_hunter")
-GMAIL_DRAFTS_URL = "https://mail.google.com/mail/u/0/#drafts"
 SUMMARY_BATCH = 20
 SUMMARY_RETRY_MINUTES = 30
 
@@ -133,6 +133,9 @@ class JobHunter:
         s = dict(self.settings)
         s["has_adzuna"] = config.has_secret("adzuna_app_id") and config.has_secret("adzuna_app_key")
         s["has_reed"] = config.has_secret("reed_api_key")
+        for key in ("jsearch", "careerjet", "jooble"):
+            s[f"has_{key}"] = config.has_secret(f"{key}_api_key")
+        s["jsearch_used_month"] = self.calls_used("jsearch")[1]
         s["adzuna_used_today"], s["adzuna_used_total"] = self.adzuna_usage()
         s["unscored"] = self.db.count_missing_summary()
         s["has_gmail"] = config.has_secret("gmail_app_password") and bool(s.get("gmail_address"))
@@ -141,7 +144,8 @@ class JobHunter:
         return s
 
     def save_settings(self, new_settings, secrets=None):
-        for key in ("has_adzuna", "has_reed", "has_gmail", "claude_ready", "data_dir",
+        for key in ("has_adzuna", "has_reed", "has_gmail", "claude_ready", "data_dir", "has_jsearch",
+                    "has_careerjet", "has_jooble", "jsearch_used_month",
                     "adzuna_used_today", "adzuna_used_total", "unscored"):
             new_settings.pop(key, None)
         self.settings = config.save_settings(new_settings)
@@ -217,9 +221,12 @@ class JobHunter:
         return self._task("refresh", self._refresh, force_remote)
 
     SOURCE_NAMES = {"adzuna": "Adzuna", "reed": "Reed", "arbeitnow": "Arbeitnow", "arbeitnow_uk": "Arbeitnow UK",
-                    "remotive": "Remotive", "jobicy": "Jobicy"}
+                    "remotive": "Remotive", "jobicy": "Jobicy", "jsearch": "Google Jobs", "careerjet": "Careerjet",
+                    "jooble": "Jooble", "himalayas": "Himalayas", "remoteok": "Remote OK",
+                    "weworkremotely": "We Work Remotely", "boards": "company career pages"}
     # Minimum hours between fetches, even when you press refresh (their fair use rules)
-    MIN_GAP_HOURS = {"remotive": 1, "jobicy": 1}
+    MIN_GAP_HOURS = {"remotive": 1, "jobicy": 1, "himalayas": 12, "remoteok": 6, "weworkremotely": 6, "boards": 3}
+    KEYLESS = sources.KEYLESS_SOURCES + ("himalayas", "remoteok", "weworkremotely", "boards")
 
     def location_rule(self, region):
         rule = (self.settings.get("location_rules") or {}).get(region)
@@ -234,6 +241,44 @@ class JobHunter:
         used_today, total = self.adzuna_usage()
         self.db.set_meta(f"adzuna_calls_{today}", used_today + 1)
         self.db.set_meta("adzuna_calls_total", total + 1)
+
+    def calls_used(self, kind):
+        today = datetime.now().strftime("%Y-%m-%d")
+        return int(self.db.get_meta(f"{kind}_calls_{today}", 0)), int(self.db.get_meta(f"{kind}_calls_{today[:7]}", 0))
+
+    def _spend(self, kind, daily, monthly=None):
+        """Use one call from a source's allowance. False when it's used up."""
+        today = datetime.now().strftime("%Y-%m-%d")
+        day, month = self.calls_used(kind)
+        if day >= daily or (monthly is not None and month >= monthly):
+            return False
+        self.db.set_meta(f"{kind}_calls_{today}", day + 1)
+        self.db.set_meta(f"{kind}_calls_{today[:7]}", month + 1)
+        return True
+
+    def _rotate(self, key, step):
+        """Where to start in the keyword list this time, so every search word gets a turn."""
+        i = int(self.db.get_meta(f"rotate_{key}", 0))
+        self.db.set_meta(f"rotate_{key}", i + step)
+        return i
+
+    def _public_ip(self):
+        ip, day = self.db.get_meta("public_ip"), self.db.get_meta("public_ip_day")
+        today = datetime.now().strftime("%Y-%m-%d")
+        if not ip or day != today:
+            ip = feeds.public_ip() or ip
+            if ip:
+                self.db.set_meta("public_ip", ip)
+                self.db.set_meta("public_ip_day", today)
+        return ip
+
+    @staticmethod
+    def _key_error(name, exc):
+        if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+            return RuntimeError(f"{name} said no (code {exc.code}). Check the key in Settings")
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+            return RuntimeError(f"{name}: this month's free searches are used up")
+        return exc
 
     def _due(self, kind, force):
         """Keyless feeds ask not to be polled often, so space them out."""
@@ -284,19 +329,88 @@ class JobHunter:
                 problems.append("Add your free Reed key in Settings for UK jobs")
                 return []
             return sources.fetch_reed(region, search, key)
-        if kind in sources.KEYLESS_SOURCES:
+        if kind in ("jsearch", "careerjet", "jooble"):
+            key = config.get_secret(f"{kind}_api_key")
+            if not key:
+                return []  # optional source: skipped until you add its free key in Settings
+            try:
+                return self._fetch_keyed(kind, arg or "za", region, search, key, notes)
+            except Exception as exc:
+                raise self._key_error(self.SOURCE_NAMES[kind], exc) from exc
+        if kind in self.KEYLESS:
             if not self._due(kind, force=self._force):
                 return []
+            words = feeds.search_words(search.get("keywords", []))
             if kind == "remotive":
                 jobs = sources.fetch_remotive(region, search)
             elif kind == "jobicy":
                 jobs = sources.fetch_jobicy(region, search)
+            elif kind == "himalayas":
+                jobs, seen = [], set()
+                for kw in words[:8]:
+                    for j in feeds.fetch_himalayas(region, search, kw):
+                        if j["id"] not in seen:
+                            seen.add(j["id"])
+                            jobs.append(j)
+                    time.sleep(0.5)
+            elif kind == "remoteok":
+                jobs = feeds.fetch_remoteok(region, search)
+            elif kind == "weworkremotely":
+                jobs = feeds.fetch_wwr(region, search)
+            elif kind == "boards":
+                jobs = []
+                for spec in s.get("company_boards", []):
+                    try:
+                        jobs += feeds.fetch_board(spec, search)
+                    except Exception as exc:
+                        log.warning("career page %s failed: %s", spec, exc)
+                        problems.append(f"Career page {spec}: {exc}")
+                    time.sleep(0.3)
             else:
                 jobs = sources.fetch_arbeitnow(kind, region, search)
             self.db.set_meta(f"last_{kind}", time.time())
             return jobs
         problems.append(f"Unknown source '{kind}' in {region}. Check Settings")
         return []
+
+    def _fetch_keyed(self, kind, cc, region, search, key, notes):
+        s = self.settings
+        rule = self.location_rule(region)
+        words = feeds.search_words(search.get("keywords", []))
+        if not words:
+            return []
+        home = rule.get("home") if rule else None
+        km = rule.get("max_km") if rule else None
+        remote_ok = bool(rule and rule.get("allow_remote", True))
+        jobs = []
+        if kind == "jsearch":
+            per = 2  # two searches a refresh: one near home, one remote
+            start = self._rotate(f"jsearch_{cc}", per)
+            for n, kw in enumerate(feeds.pick(words, start, per)):
+                if not self._spend("jsearch", int(s.get("jsearch_daily_limit", 6)), 190):
+                    notes.append("Google Jobs: today's searches are used up, more tomorrow")
+                    break
+                remote = remote_ok and n % 2 == 1
+                jobs += feeds.fetch_jsearch(cc, region, search, key, feeds.jsearch_query(kw, rule, cc, remote),
+                                            remote=remote)
+        elif kind == "careerjet":
+            per = int(s.get("careerjet_per_refresh", 4))
+            start = self._rotate(f"careerjet_{cc}", per)
+            ip = self._public_ip()
+            for kw in feeds.pick(words, start, per):
+                jobs += feeds.fetch_careerjet(cc, region, search, key, kw, location=home, radius_km=km, user_ip=ip)
+                time.sleep(0.5)
+            if remote_ok:
+                kw = words[start % len(words)]
+                jobs += feeds.fetch_careerjet(cc, region, search, key, f"remote {kw}", user_ip=ip)
+        elif kind == "jooble":
+            if not self._spend("jooble", int(s.get("jooble_daily_limit", 2))):
+                return []
+            start = self._rotate(f"jooble_{cc}", 6)
+            phrase = ", ".join(feeds.pick(words, start, 6))  # Jooble takes several phrases at once
+            jobs += feeds.fetch_jooble(cc, region, search, key, phrase,
+                                       location=home or feeds.COUNTRY_NAMES.get(cc, ""), radius_km=km)
+        return jobs
 
     def prune(self):
         """Remove untouched listings that no longer pass the filters (too weak a
@@ -308,12 +422,17 @@ class JobHunter:
         drop = []
         for job in self.db.prune_candidates():
             if (not location.allowed(job, self.location_rule(job["region"]))
-                    or sources.company_blocked(job.get("company"), search)
-                    or sources.redirect_blocked(job.get("via_site"), search)):
-                drop.append(job["id"])  # where you'd work, or a dead end, beats a good fit score
+                    or sources.company_blocked(job.get("company"), search)):
+                drop.append(job["id"])  # where you'd work beats a good fit score
+                continue
+            age = age_days(job["created"])
+            if job["id"].startswith("alert:"):
+                # Jobs from your own alerts don't need a search word, just no excluded or senior title
+                score = alerts.alert_relevance(job["title"], job["description"], search)
+                if score is None or (age is not None and age > keep_days):
+                    drop.append(job["id"])
                 continue
             score = sources.relevance(job["title"], job["description"], search)
-            age = age_days(job["created"])
             strong = (job.get("fit") or 0) >= 4 and not sources.excluded(job["title"], search)
             if not strong and (score < floor or (age is not None and age > keep_days)):
                 drop.append(job["id"])
@@ -326,31 +445,36 @@ class JobHunter:
         return len(drop)
 
     def _check_landings(self, jobs):
-        """Look up where each new Adzuna link really goes, and drop the ones
-        that end on a paywalled site instead of the employer."""
-        search = self.settings["search"]
-        kept, blocked = [], 0
+        """Look up where each new Adzuna link really goes, so the card can say
+        so and warn about paywalled sites. Nothing is dropped."""
         for j in jobs:
             old = self.db.get_job(j["id"])
-            if old:
+            if old and old.get("via_site"):
                 j["via_site"] = old.get("via_site")
             else:
                 j["via_site"] = sources.landing_site(j.get("url"))
                 time.sleep(0.3)
-            if sources.redirect_blocked(j.get("via_site"), search):
-                blocked += 1
-                continue
-            kept.append(j)
-        if blocked:
-            log.info("dropped %d adverts that lead to a paywall", blocked)
-        return kept
+        return jobs
+
+    def check_apply(self, job_id):
+        """Easy Apply asks this first: will an application here reach the employer?"""
+        job = self.db.get_job(job_id)
+        if not job:
+            return {"ok": None, "reason": "Job not found", "site": ""}
+        res = sources.check_link(job.get("url"), self.settings["search"])
+        if res.get("site") and not job.get("via_site"):
+            self.db.update_job(job_id, via_site=res["site"])
+        company = job.get("company") or ""
+        query = f'"{job.get("title", "")}"' + ("" if company.lower().startswith("unknown") else f" {company}")
+        res["search_url"] = "https://www.google.com/search?q=" + urllib.parse.quote_plus(query)
+        return res
 
     def check_saved_landings(self):
         return self._task("checking links", self._check_saved_landings)
 
     def _check_saved_landings(self):
         """One pass over Adzuna listings saved before the link check existed."""
-        todo = [j for j in self.db.prune_candidates() if j.get("source") == "Adzuna" and not j.get("via_site")]
+        todo = [j for j in self.db.prune_candidates() if j.get("source") == "Adzuna" and not j.get("via_site")][:40]
         for j in todo:
             self.emit("progress", "Checking where job links lead")
             site = sources.landing_site(j.get("url"))
@@ -383,8 +507,8 @@ class JobHunter:
                 self.emit("progress", f"Searching {region}: {label}")
                 try:
                     jobs = self._fetch(kind, arg, region, notes, problems)
-                    rule = self.location_rule(region)
-                    jobs = [j for j in jobs if location.allowed(j, rule)
+                    jobs = [j for j in jobs if j.get("region") in s["regions"]
+                            and location.allowed(j, self.location_rule(j["region"]))
                             and not sources.company_blocked(j.get("company"), s["search"])]
                     if kind == "adzuna":
                         jobs = self._check_landings(jobs)
@@ -435,6 +559,7 @@ class JobHunter:
         for j in jobs:
             if not j.get("summary"):
                 j["summary_fallback"] = ai.fallback_summary(j)
+            j["paywalled"] = sources.redirect_blocked(j.get("via_site"), self.settings["search"])
             j["description"] = None  # keep the bridge payload small
         return jobs
 
@@ -504,7 +629,7 @@ class JobHunter:
             msg = mail.build_application(self.settings["gmail_address"], to_email, subject, letter,
                                          cv if cv and os.path.exists(cv) else None)
             mail.save_draft(self.settings["gmail_address"], config.get_secret("gmail_app_password"), msg)
-            webbrowser.open(GMAIL_DRAFTS_URL)
+            webbrowser.open(mail.gmail_link(self.settings["gmail_address"]) + "#drafts")
             result = {"mode": "draft"}
             self.db.update_job(job_id, contact_email=to_email)
         else:
@@ -532,8 +657,34 @@ class JobHunter:
         messages = mail.fetch_new(address, password, last_uid=last_uid)
         if messages:
             self.db.set_meta("last_uid", max(m["uid"] for m in messages))
+        if self.settings.get("read_job_alerts", True):
+            messages = self._read_alerts(messages)
         new = monitor.process(messages, self.db, ignore_senders=self._ignored_senders())
         self.emit("updates", new)
+
+    def _read_alerts(self, messages):
+        """Turn job alert emails into listings. Returns the other messages."""
+        search, found, alert_ids = self.settings["search"], [], set()
+        for m in messages:
+            try:
+                jobs = alerts.parse(m, search)
+            except Exception:
+                log.exception("could not read a job alert email")
+                continue
+            if jobs is not None:
+                alert_ids.add(m.get("msg_id"))
+                found += jobs
+        found = [j for j in found if j["region"] in self.settings["regions"]
+                 and location.allowed(j, self.location_rule(j["region"]))
+                 and not sources.company_blocked(j.get("company"), search)]
+        if found:
+            new_ids = self.db.upsert_jobs(found)
+            log.info("job alerts: %d jobs, %d new", len(found), len(new_ids))
+            if new_ids:
+                self.emit("jobs_changed", {"new": len(new_ids), "problems": [], "notes": []})
+                if self.settings.get("use_claude", True):
+                    self.summarize_now()
+        return [m for m in messages if m.get("msg_id") not in alert_ids]
 
     def _ignored_senders(self):
         sites = self.settings.get("search", {}).get("blocked_redirects", [])
@@ -563,10 +714,18 @@ class JobHunter:
 
     def tracker(self):
         apps = self.db.applications()
+        address = self.settings.get("gmail_address")
+
+        def linked(ups):
+            for u in ups:
+                msg_id = u.get("msg_id") or ""
+                u["gmail_url"] = mail.gmail_link(address, u.get("gmail_id"),
+                                                 None if msg_id.startswith("uid-") else msg_id)
+            return ups
         for a in apps:
-            a["updates"] = self.db.updates_for(a["id"])
+            a["updates"] = linked(self.db.updates_for(a["id"]))
             a["description"] = None
-        return {"applications": apps, "other": self.db.unmatched_updates()}
+        return {"applications": apps, "other": linked(self.db.unmatched_updates())}
 
     def mark_seen(self):
         self.db.mark_updates_seen()

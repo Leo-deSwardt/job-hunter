@@ -119,7 +119,8 @@ def process(messages, db, ignore_senders=IGNORE_SENDERS):
         job = db.get_job(job_id) if job_id else None
         prev = job.get("status") if job else None
         if db.add_update(job_id, source, msg.get("date"), msg.get("sender"), msg.get("subject"),
-                         snippet(msg.get("body")), kind, msg.get("msg_id"), prev_status=prev):
+                         snippet(msg.get("body")), kind, msg.get("msg_id"), prev_status=prev,
+                         gmail_id=msg.get("gmail_id")):
             # Never move an offer back to interview or rejected by mistake
             if job and kind in STATUS_FOR_KIND and prev != "offer":
                 db.update_job(job_id, status=STATUS_FOR_KIND[kind])

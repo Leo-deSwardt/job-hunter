@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS updates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT, source TEXT, received_at TEXT, sender TEXT, subject TEXT,
     snippet TEXT, kind TEXT, seen INTEGER DEFAULT 0, msg_id TEXT UNIQUE,
-    prev_status TEXT                -- job status before this email changed it, so it can be undone
+    prev_status TEXT,               -- job status before this email changed it, so it can be undone
+    gmail_id TEXT                   -- Gmail's own id, for the Open email link
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -47,6 +48,8 @@ class DB:
             ucols = {r["name"] for r in self.conn.execute("PRAGMA table_info(updates)")}
             if "prev_status" not in ucols:  # added Dec 2026: lets a wrong match be undone
                 self.conn.execute("ALTER TABLE updates ADD COLUMN prev_status TEXT")
+            if "gmail_id" not in ucols:  # added Dec 2026: opens the email straight from the tracker
+                self.conn.execute("ALTER TABLE updates ADD COLUMN gmail_id TEXT")
             self.conn.commit()
 
     # --- meta ---
@@ -164,13 +167,14 @@ class DB:
         return [dict(r) for r in rows]
 
     # --- updates ---
-    def add_update(self, job_id, source, received_at, sender, subject, snippet, kind, msg_id, prev_status=None):
+    def add_update(self, job_id, source, received_at, sender, subject, snippet, kind, msg_id, prev_status=None,
+                   gmail_id=None):
         with self.lock:
             try:
                 self.conn.execute(
                     "INSERT INTO updates(job_id, source, received_at, sender, subject, snippet, kind, msg_id, "
-                    "prev_status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (job_id, source, received_at, sender, subject, snippet, kind, msg_id, prev_status))
+                    "prev_status, gmail_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job_id, source, received_at, sender, subject, snippet, kind, msg_id, prev_status, gmail_id))
                 self.conn.commit()
                 return True
             except sqlite3.IntegrityError:
