@@ -40,6 +40,9 @@ class DB:
         self.lock = threading.Lock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(jobs)")}
+            if "via_site" not in cols:  # added Dec 2026: where an Adzuna link really goes
+                self.conn.execute("ALTER TABLE jobs ADD COLUMN via_site TEXT")
             self.conn.commit()
 
     # --- meta ---
@@ -60,7 +63,7 @@ class DB:
         new_ids = []
         cols = ["source", "region", "country", "title", "company", "location", "url", "description",
                 "salary_min", "salary_max", "salary_text", "currency", "salary_predicted",
-                "net_min", "net_max", "tax_note", "relevance", "contact_email", "created"]
+                "net_min", "net_max", "tax_note", "relevance", "contact_email", "created", "via_site"]
         with self.lock:
             for j in jobs:
                 exists = self.conn.execute("SELECT 1 FROM jobs WHERE id=?", (j["id"],)).fetchone()
@@ -120,7 +123,8 @@ class DB:
         """Untouched listings that a clean-up may remove."""
         with self.lock:
             rows = self.conn.execute(
-                "SELECT id, region, title, location, description, created, relevance, fit FROM jobs "
+                "SELECT id, source, region, title, company, location, description, url, created, relevance, fit, "
+                "via_site FROM jobs "
                 "WHERE status='new' AND letter_path IS NULL").fetchall()
         return [dict(r) for r in rows]
 

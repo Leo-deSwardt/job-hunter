@@ -118,6 +118,49 @@ def excluded(title, search):
     return any(keyword_hit(w.lower().strip(), t) for w in search.get("exclude_words", []) if w.strip())
 
 
+def company_blocked(company, search):
+    c = (company or "").lower().strip()
+    return any(c == b.lower().strip() or (len(b.strip()) > 3 and b.lower().strip() in c)
+               for b in search.get("exclude_companies", []) if b.strip())
+
+
+LANDING_RE = re.compile(r"redirected to\s*<[^>]*>\s*([^<]+?)\s*<", re.I)
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+
+
+def parse_landing(html):
+    """Adzuna's link page says 'You are now being redirected to <b>Site</b>'."""
+    m = LANDING_RE.search(html or "")
+    return m.group(1).strip() if m else None
+
+
+def landing_site(url, timeout=15):
+    """Which site an Adzuna link sends you to, or None if it can't be told.
+    Only reads the short link page Adzuna shows before it redirects."""
+    if not url or "adzuna." not in url:
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA, "Accept": "text/html"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final = resp.geturl()
+            html = resp.read(60_000).decode("utf-8", "replace")
+    except Exception:
+        return None
+    name = parse_landing(html)
+    if name:
+        return name
+    host = urllib.parse.urlparse(final).netloc.lower()
+    if host and "adzuna." not in host:
+        return host.removeprefix("www.")
+    return None
+
+
+def redirect_blocked(site, search):
+    s = (site or "").lower()
+    return bool(s) and any(b.lower().strip() in s for b in search.get("blocked_redirects", []) if b.strip())
+
+
 def min_score(search):
     return float(search.get("min_relevance", 2))
 

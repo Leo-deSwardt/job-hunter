@@ -192,6 +192,7 @@ class JobHunter:
             time.sleep(20)  # let the window settle first
             try:
                 self.prune()
+                self._check_saved_landings()
             except Exception:
                 log.exception("clean-up failed")
             while not self._stop.is_set():
@@ -305,8 +306,10 @@ class JobHunter:
         keep_days = float(search.get("keep_days", 45))
         drop = []
         for job in self.db.prune_candidates():
-            if not location.allowed(job, self.location_rule(job["region"])):
-                drop.append(job["id"])  # where you'd work beats a good fit score
+            if (not location.allowed(job, self.location_rule(job["region"]))
+                    or sources.company_blocked(job.get("company"), search)
+                    or sources.redirect_blocked(job.get("via_site"), search)):
+                drop.append(job["id"])  # where you'd work, or a dead end, beats a good fit score
                 continue
             score = sources.relevance(job["title"], job["description"], search)
             age = age_days(job["created"])
@@ -321,6 +324,52 @@ class JobHunter:
             self.emit("jobs_changed", {"new": 0, "problems": [], "notes": []})
         return len(drop)
 
+    def _check_landings(self, jobs):
+        """Look up where each new Adzuna link really goes, and drop the ones
+        that end on a paywalled site instead of the employer."""
+        search = self.settings["search"]
+        kept, blocked = [], 0
+        for j in jobs:
+            old = self.db.get_job(j["id"])
+            if old:
+                j["via_site"] = old.get("via_site")
+            else:
+                j["via_site"] = sources.landing_site(j.get("url"))
+                time.sleep(0.3)
+            if sources.redirect_blocked(j.get("via_site"), search):
+                blocked += 1
+                continue
+            kept.append(j)
+        if blocked:
+            log.info("dropped %d adverts that lead to a paywall", blocked)
+        return kept
+
+    def check_saved_landings(self):
+        return self._task("checking links", self._check_saved_landings)
+
+    def _check_saved_landings(self):
+        """One pass over Adzuna listings saved before the link check existed."""
+        todo = [j for j in self.db.prune_candidates() if j.get("source") == "Adzuna" and not j.get("via_site")]
+        for j in todo:
+            self.emit("progress", "Checking where job links lead")
+            site = sources.landing_site(j.get("url"))
+            if site:
+                self.db.update_job(j["id"], via_site=site)
+            time.sleep(0.3)
+        self.prune()
+
+    def block_company(self, company):
+        company = (company or "").strip()
+        if not company:
+            return self.public_settings()
+        search = self.settings["search"]
+        names = search.setdefault("exclude_companies", [])
+        if company.lower() not in (n.lower() for n in names):
+            names.append(company)
+        self.settings = config.save_settings(self.settings)
+        self.prune()
+        return self.public_settings()
+
     def _refresh(self, force_remote=False):
         s = self.settings
         self._force = force_remote
@@ -334,7 +383,10 @@ class JobHunter:
                 try:
                     jobs = self._fetch(kind, arg, region, notes, problems)
                     rule = self.location_rule(region)
-                    jobs = [j for j in jobs if location.allowed(j, rule)]
+                    jobs = [j for j in jobs if location.allowed(j, rule)
+                            and not sources.company_blocked(j.get("company"), s["search"])]
+                    if kind == "adzuna":
+                        jobs = self._check_landings(jobs)
                     found += len(self.db.upsert_jobs(jobs))
                 except Exception as exc:
                     log.warning("source %s failed: %s", spec, exc)

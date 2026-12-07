@@ -57,6 +57,11 @@ DEFAULTS = {
                           "account executive", "business development", "recruiter", "recruitment consultant",
                           "commission only"],
         # 3 = a search word in the title, or a junior role that mentions one
+        # Companies whose ads you never want. In Dec 2026 every Placements24 ad on
+        # Adzuna South Africa led to JobLeads (a paid site) instead of the employer.
+        "exclude_companies": ["Placements24"],
+        # Sites an advert may bounce you to that lock applying behind a paywall
+        "blocked_redirects": ["Jobbi", "JobLeads"],
         "min_relevance": 3,
         "keep_days": 45,  # unanswered listings older than this are cleared out (Claude's 4 and 5 stay)
         "max_days_old": 14,
