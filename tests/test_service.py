@@ -31,6 +31,7 @@ class ServiceTest(unittest.TestCase):
             mock.patch.object(service.webbrowser, "open", lambda url: None),
             mock.patch.object(service, "reveal_file", lambda path: None),
             mock.patch.object(service, "copy_to_clipboard", lambda text: True),
+            mock.patch.object(sources, "landing_site", lambda url: None),  # no network in tests
         ]
         for p in self.patches:
             p.start()
@@ -251,6 +252,34 @@ class ServiceTest(unittest.TestCase):
         left = {j["id"] for j in self.hunter.db.list_jobs()}
         self.assertNotIn("pta", left)
         self.assertTrue({"ct", "wc", "kept"} <= left)
+
+    def test_paywalled_and_blocked_adverts_are_dropped(self):
+        self.hunter.settings["regions"] = {"South Africa": ["adzuna:za"]}
+        self.hunter.settings["region_order"] = ["South Africa"]
+        search = self.hunter.settings["search"]
+        sample = {"results": [
+            dict(ADZUNA_SAMPLE["results"][0], id="1", redirect_url="https://www.adzuna.co.za/land/ad/1"),
+            dict(ADZUNA_SAMPLE["results"][0], id="2", title="Graduate Robotics Engineer",
+                 company={"display_name": "Paywall Co"}, redirect_url="https://www.adzuna.co.za/land/ad/2"),
+            dict(ADZUNA_SAMPLE["results"][0], id="3", title="PLC Programmer", company={"display_name": "Placements24"},
+                 redirect_url="https://www.adzuna.co.za/land/ad/3"),
+        ]}
+        sites = {"https://www.adzuna.co.za/land/ad/1": "PNet", "https://www.adzuna.co.za/land/ad/2": "Jobbi"}
+        with mock.patch.object(sources, "fetch_adzuna", lambda c, r, s, i, k, **kw: sources.parse_adzuna(sample, c, r, search)), \
+             mock.patch.object(sources, "landing_site", lambda url: sites.get(url)), \
+             mock.patch.object(service.time, "sleep", lambda s: None):
+            self.hunter.refresh_jobs()
+            self._wait()
+        jobs = self.hunter.db.list_jobs()
+        self.assertEqual([j["id"] for j in jobs], ["adzuna:1"])
+        self.assertEqual(jobs[0]["via_site"], "PNet")
+
+    def test_block_company_hides_its_jobs(self):
+        self._add_jobs(3)
+        self.hunter.block_company("Firm 1")
+        left = {j["company"] for j in self.hunter.db.list_jobs()}
+        self.assertEqual(left, {"Firm 0", "Firm 2"})
+        self.assertIn("Firm 1", self.hunter.settings["search"]["exclude_companies"])
 
     def test_old_settings_are_upgraded(self):
         import json

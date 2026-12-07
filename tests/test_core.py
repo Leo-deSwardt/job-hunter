@@ -286,6 +286,27 @@ class MailTests(unittest.TestCase):
         self.assertEqual(mail.body_text(email.message_from_bytes(raw)), "Hello Leo Interview on Monday")
 
 
+class LinkCheckTests(unittest.TestCase):
+    def test_parse_landing(self):
+        html = '<p>You are now being redirected to <strong>Jobbi</strong></p>'
+        self.assertEqual(sources.parse_landing(html), "Jobbi")
+        self.assertIsNone(sources.parse_landing("<p>nothing</p>"))
+
+    def test_redirect_blocked(self):
+        self.assertTrue(sources.redirect_blocked("Jobbi", SEARCH))
+        self.assertTrue(sources.redirect_blocked("jobleads.com", SEARCH))
+        self.assertFalse(sources.redirect_blocked("PNet", SEARCH))
+        self.assertFalse(sources.redirect_blocked(None, SEARCH))
+
+    def test_company_blocked(self):
+        self.assertTrue(sources.company_blocked("Placements24", SEARCH))
+        self.assertTrue(sources.company_blocked("placements24 (Pty) Ltd", SEARCH))
+        self.assertFalse(sources.company_blocked("Exceed Human Resource Consultants", SEARCH))
+
+    def test_landing_site_ignores_other_links(self):
+        self.assertIsNone(sources.landing_site("https://www.reed.co.uk/jobs/1"))
+
+
 class LocationTests(unittest.TestCase):
     RULE = {"enabled": True, "lat": -33.9321, "lon": 18.8602, "max_km": 60, "allow_remote": True,
             "places": location.DEFAULT_PLACES, "region_names": ["western cape"]}
