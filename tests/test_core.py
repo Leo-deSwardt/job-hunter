@@ -484,6 +484,16 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(j["net_min"] and j["net_min"] < 300000)
         self.assertTrue(location.allowed(j, DEFAULTS["location_rules"]["South Africa"]))
 
+    def test_jsearch_skips_paid_sites_when_it_can(self):
+        r = dict(JSEARCH_SAMPLE["data"][0], apply_options=[
+            {"publisher": "JobLeads", "apply_link": "https://www.jobleads.com/za/job/1", "is_direct": False},
+            {"publisher": "LinkedIn", "apply_link": "https://za.linkedin.com/jobs/view/1", "is_direct": False}])
+        j = feeds.parse_jsearch({"data": [r]}, "za", "South Africa", SEARCH)[0]
+        self.assertEqual(j["via_site"], "LinkedIn")
+        r["apply_options"] = r["apply_options"][:1]
+        j = feeds.parse_jsearch({"data": [r]}, "za", "South Africa", SEARCH)[0]
+        self.assertEqual(j["via_site"], "JobLeads")  # still shown, and marked as a paid site
+
     def test_jsearch_v2_shape_and_query(self):
         data = {"data": {"jobs": JSEARCH_SAMPLE["data"][:1], "cursor": "x"}}
         self.assertEqual(len(feeds.parse_jsearch(data, "za", "South Africa", SEARCH)), 1)
