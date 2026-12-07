@@ -286,19 +286,30 @@ function appHtml(a) {
 }
 
 function updateHtml(u) {
+  const label = u.job_id ? "Not about this job" : "Hide";
   return `
-  <div class="update">
+  <div class="update" data-uid="${esc(u.id)}">
     <div class="u-head">
       <span class="pill src-${esc(u.source)}">${u.source === "linkedin" ? "LinkedIn" : "Gmail"}</span>
       <span class="pill k-${esc(u.kind)}">${esc(KIND_TEXT[u.kind] || u.kind)}</span>
       <b>${esc(u.subject)}</b>
       <span class="muted small">${esc(u.sender)} &middot; ${esc(ago(u.received_at))}</span>
+      <button class="link-btn" data-act="ignore-update" title="Hide this email and undo any status change it made">${label}</button>
     </div>
     <div class="u-snip">${esc(u.snippet)}</div>
   </div>`;
 }
 
 async function onTrackerClick(e) {
+  const ignore = e.target.closest('[data-act="ignore-update"]');
+  if (ignore) {
+    const row = ignore.closest(".update");
+    if (row && await call("ignore_update", row.dataset.uid)) {
+      toast(row.closest(".app-card") ? "Email unlinked. The status went back to what it was." : "Email hidden");
+      loadTracker();
+    }
+    return;
+  }
   const card = e.target.closest(".app-card");
   if (!card) return;
   if (e.target.closest('[data-act="open"]')) call("open_listing", card.dataset.id);
@@ -497,6 +508,7 @@ function bind() {
   $("#job-list").addEventListener("click", onCardClick);
   $("#tracker-list").addEventListener("click", onTrackerClick);
   $("#tracker-list").addEventListener("change", onTrackerChange);
+  $("#other-list").addEventListener("click", onTrackerClick);
   let timer;
   $("#search").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(loadJobs, 250); });
   $("#list-view").addEventListener("change", loadJobs);
