@@ -9,7 +9,9 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from hunter import location, mail, monitor, sources, tax  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from hunter import alerts, feeds, location, mail, monitor, sources, tax  # noqa: E402
 from hunter.config import DEFAULTS, _merge  # noqa: E402
 from hunter.db import DB  # noqa: E402
 from hunter.service import docx_text, safe_name  # noqa: E402
@@ -323,9 +325,11 @@ class LinkCheckTests(unittest.TestCase):
         self.assertFalse(sources.redirect_blocked(None, SEARCH))
 
     def test_company_blocked(self):
-        self.assertTrue(sources.company_blocked("Placements24", SEARCH))
-        self.assertTrue(sources.company_blocked("placements24 (Pty) Ltd", SEARCH))
-        self.assertFalse(sources.company_blocked("Exceed Human Resource Consultants", SEARCH))
+        search = dict(SEARCH, exclude_companies=["Placements24"])
+        self.assertTrue(sources.company_blocked("Placements24", search))
+        self.assertTrue(sources.company_blocked("placements24 (Pty) Ltd", search))
+        self.assertFalse(sources.company_blocked("Exceed Human Resource Consultants", search))
+        self.assertFalse(sources.company_blocked("Placements24", SEARCH))  # nothing hidden by default
 
     def test_landing_site_ignores_other_links(self):
         self.assertIsNone(sources.landing_site("https://www.reed.co.uk/jobs/1"))
@@ -396,6 +400,228 @@ class MiscTests(unittest.TestCase):
 
     def test_safe_name(self):
         self.assertEqual(safe_name('A/B: "Robotics" Engineer?'), "AB Robotics Engineer")
+
+
+
+class FakeResponse:
+    def __init__(self, url, body, code=200):
+        self._url, self._body = url, body.encode() if isinstance(body, str) else body
+
+    def geturl(self):
+        return self._url
+
+    def read(self, n=-1):
+        return self._body if n < 0 else self._body[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class ApplyCheckTests(unittest.TestCase):
+    def check(self, url, final, body):
+        with mock.patch.object(sources.urllib.request, "urlopen", lambda req, timeout=15: FakeResponse(final, body)):
+            return sources.check_link(url, SEARCH)
+
+    def test_paid_site_is_flagged(self):
+        r = self.check("https://www.adzuna.co.za/land/ad/1", "https://www.adzuna.co.za/land/ad/1",
+                       "<p>You are now being redirected to <b>Jobbi</b></p>")
+        self.assertFalse(r["ok"])
+        self.assertIn("paid", r["reason"])
+
+    def test_closed_advert_is_flagged(self):
+        r = self.check("https://www.careerjet.co.za/jobad/1", "https://www.pnet.co.za/jobs--x-123456-inline.html",
+                       "<h1>Sorry, this job is no longer available</h1>")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["site"], "pnet.co.za")
+
+    def test_normal_advert_is_fine(self):
+        r = self.check("https://boards.greenhouse.io/x/jobs/1", "https://boards.greenhouse.io/x/jobs/1",
+                       "<h1>Junior Robotics Engineer</h1><button>Apply</button>")
+        self.assertTrue(r["ok"])
+
+    def test_gone_page_and_unreachable_site(self):
+        def gone(req, timeout=15):
+            raise sources.urllib.error.HTTPError(req.full_url, 404, "Not found", {}, None)
+        with mock.patch.object(sources.urllib.request, "urlopen", gone):
+            self.assertFalse(sources.check_link("https://example.com/job/1", SEARCH)["ok"])
+
+        def down(req, timeout=15):
+            raise OSError("no route")
+        with mock.patch.object(sources.urllib.request, "urlopen", down):
+            self.assertIsNone(sources.check_link("https://example.com/job/1", SEARCH)["ok"])
+
+    def test_linkedin_is_not_fetched(self):
+        with mock.patch.object(sources.urllib.request, "urlopen", side_effect=AssertionError("fetched")):
+            self.assertTrue(sources.check_link("https://www.linkedin.com/jobs/view/123/", SEARCH)["ok"])
+
+
+JSEARCH_SAMPLE = {"status": "OK", "data": [
+    {"job_id": "abc==", "job_title": "Junior Automation Engineer", "employer_name": "Acme Robotics",
+     "job_city": "Stellenbosch", "job_state": "Western Cape", "job_country": "ZA", "job_description": "PLC and python",
+     "job_apply_link": "https://www.pnet.co.za/jobs--x-1234567-inline.html", "job_publisher": "PNet",
+     "apply_options": [{"publisher": "PNet", "apply_link": "https://www.pnet.co.za/jobs--x-1234567-inline.html",
+                        "is_direct": False},
+                       {"publisher": "Acme Careers", "apply_link": "https://acme.example/careers/1", "is_direct": True}],
+     "job_min_salary": 25000, "job_max_salary": 30000, "job_salary_period": "MONTH",
+     "job_posted_at_datetime_utc": "2026-12-05T08:00:00.000Z", "job_is_remote": False,
+     "job_latitude": -33.93, "job_longitude": 18.86},
+    {"job_id": "zzz", "job_title": "Senior Accountant", "employer_name": "Numbers", "job_description": "tax"},
+]}
+
+
+class FeedTests(unittest.TestCase):
+    def test_jsearch_prefers_the_employers_own_page(self):
+        jobs = feeds.parse_jsearch(JSEARCH_SAMPLE, "za", "South Africa", SEARCH)
+        self.assertEqual(len(jobs), 1)
+        j = jobs[0]
+        self.assertEqual(j["url"], "https://acme.example/careers/1")
+        self.assertEqual(j["via_site"], "Acme Careers")
+        self.assertEqual(j["salary_min"], 300000)  # monthly made yearly
+        self.assertEqual(j["location"], "Stellenbosch, Western Cape, South Africa")
+        self.assertTrue(j["net_min"] and j["net_min"] < 300000)
+        self.assertTrue(location.allowed(j, DEFAULTS["location_rules"]["South Africa"]))
+
+    def test_jsearch_v2_shape_and_query(self):
+        data = {"data": {"jobs": JSEARCH_SAMPLE["data"][:1], "cursor": "x"}}
+        self.assertEqual(len(feeds.parse_jsearch(data, "za", "South Africa", SEARCH)), 1)
+        rule = DEFAULTS["location_rules"]["South Africa"]
+        self.assertEqual(feeds.jsearch_query("robotics", rule, "za", False),
+                         "robotics jobs near Stellenbosch, South Africa")
+        self.assertEqual(feeds.jsearch_query("plc", rule, "za", True), "plc remote jobs in South Africa")
+
+    def test_careerjet_and_jooble(self):
+        cj = {"type": "JOBS", "jobs": [{"title": "Graduate PLC Programmer", "company": "Festo", "date":
+              "Fri, 05 Dec 2026 10:00:00 GMT", "description": "automation", "locations": "Cape Town",
+              "salary_min": 20000, "salary_max": 24000, "salary_type": "M", "salary_currency_code": "ZAR",
+              "url": "https://www.careerjet.co.za/jobad/za1"}]}
+        jobs = feeds.parse_careerjet(cj, "za", "South Africa", SEARCH)
+        self.assertEqual(jobs[0]["salary_max"], 288000)
+        self.assertTrue(jobs[0]["created"].startswith("2026-12-05"))
+        self.assertEqual(feeds.parse_careerjet({"type": "LOCATIONS", "locations": []}, "za", "SA", SEARCH), [])
+        jo = {"totalCount": 1, "jobs": [{"title": "Robotics Technician", "location": "Paarl", "snippet": "robot cells",
+                                         "salary": "R18 000 per month", "source": "careers24.com",
+                                         "link": "https://za.jooble.org/desc/1", "company": "AgriBot", "id": 99,
+                                         "updated": "2026-12-04T09:00:00.000"}]}
+        j = feeds.parse_jooble(jo, "za", "South Africa", SEARCH)[0]
+        self.assertEqual((j["id"], j["salary_text"], j["via_site"]), ("jooble:99", "R18 000 per month", "careers24.com"))
+
+    def test_remote_feeds(self):
+        him = {"jobs": [
+            {"title": "Machine Learning Engineer", "companyName": "Lab", "excerpt": "python", "guid": "g1",
+             "applicationLink": "https://himalayas.app/companies/lab/jobs/ml", "pubDate": 1796600000,
+             "locationRestrictions": ["Kenya", "South Africa"], "seniority": ["Entry-level"]},
+            {"title": "Python Developer", "companyName": "Big", "excerpt": "python", "guid": "g2",
+             "applicationLink": "https://himalayas.app/companies/big/jobs/py", "locationRestrictions": [],
+             "seniority": ["Senior"]}]}
+        jobs = feeds.parse_himalayas(him, "Remote", SEARCH)
+        self.assertEqual([j["id"] for j in jobs], ["himalayas:g1"])  # senior-only role sinks
+        self.assertEqual(jobs[0]["location"], "Remote: open to South Africa")
+        rok = [{"legal": "terms"}, {"id": "5", "position": "Junior Python Engineer", "company": "R", "description":
+               "robotics", "url": "https://remoteok.com/remote-jobs/5", "date": "2026-12-05T00:00:00+00:00"}]
+        self.assertEqual(feeds.parse_remoteok(rok, "Remote", SEARCH)[0]["url"], "https://remoteok.com/remote-jobs/5")
+        rss = b"""<?xml version="1.0"?><rss><channel><item><title>Acme: Junior Robotics Developer</title>
+            <region>Anywhere in the World</region><link>https://weworkremotely.com/remote-jobs/acme-1</link>
+            <pubDate>Fri, 05 Dec 2026 10:00:00 +0000</pubDate><description>&lt;p&gt;python&lt;/p&gt;</description>
+            </item></channel></rss>"""
+        w = feeds.parse_wwr(rss, "Remote", SEARCH)[0]
+        self.assertEqual((w["company"], w["title"]), ("Acme", "Junior Robotics Developer"))
+
+    def test_company_boards(self):
+        self.assertEqual(feeds.parse_board("https://job-boards.greenhouse.io/knowbe4"), ("greenhouse", "knowbe4"))
+        self.assertEqual(feeds.parse_board("https://jobs.lever.co/acme/123"), ("lever", "acme"))
+        self.assertEqual(feeds.parse_board("https://jobs.ashbyhq.com/ozow"), ("ashby", "ozow"))
+        self.assertEqual(feeds.parse_board("https://apply.workable.com/hyperiondev/"), ("workable", "hyperiondev"))
+        self.assertEqual(feeds.parse_board("greenhouse:luno"), ("greenhouse", "luno"))
+        self.assertIsNone(feeds.parse_board("https://example.com/careers"))
+        self.assertEqual(feeds.board_region("Cape Town, South Africa", False), "South Africa")
+        self.assertEqual(feeds.board_region("Remote - EMEA", True), "Remote")
+        self.assertEqual(feeds.board_region("London", False), "UK")
+        self.assertIsNone(feeds.board_region("Austin, Texas", False))
+        hybrid = {"jobs": [{"id": "a", "title": "Junior Software Engineer", "location": "Cape Town", "isRemote": True,
+                            "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/ozow/a",
+                            "descriptionPlain": "python"}]}
+        with mock.patch.object(feeds, "request_json", lambda url, **kw: hybrid):
+            j = feeds.fetch_board("ashby:ozow", SEARCH)[0]
+        self.assertEqual((j["location"], j["region"]), ("Cape Town", "South Africa"))  # hybrid is not remote
+        board = {"name": "KnowBe4"}
+        jobs = {"jobs": [
+            {"id": 1, "title": "Graduate Python Developer", "location": {"name": "Cape Town, South Africa"},
+             "absolute_url": "https://boards.greenhouse.io/knowbe4/jobs/1", "content": "&lt;p&gt;python&lt;/p&gt;",
+             "updated_at": "2026-12-01T10:00:00-05:00"},
+            {"id": 2, "title": "Python Developer", "location": {"name": "Clearwater, FL"},
+             "absolute_url": "https://boards.greenhouse.io/knowbe4/jobs/2", "content": "python"}]}
+        with mock.patch.object(feeds, "request_json", lambda url, **kw: jobs if url.endswith("/jobs") else board):
+            out = feeds.fetch_board("greenhouse:knowbe4", SEARCH)
+        self.assertEqual([(j["id"], j["region"], j["company"]) for j in out],
+                         [("greenhouse:knowbe4:1", "South Africa", "KnowBe4")])
+
+
+LINKEDIN_ALERT_HTML = """<html><head><style>.x{color:red}</style></head><body>
+<table><tr><td><a href="https://www.linkedin.com/comm/jobs/view/4012345678/?trackingId=abc&amp;refId=1">
+Junior Robotics Engineer</a></td></tr>
+<tr><td><p>Aerobotics · Cape Town, Western Cape, South Africa</p></td></tr>
+<tr><td><a href="https://www.linkedin.com/comm/jobs/view/4012345678/?trackingId=abc">View job</a></td></tr>
+<tr><td><a href="https://www.linkedin.com/comm/jobs/view/4099999999/">Senior Automation Manager</a>
+<p>Bigco · Cape Town</p></td></tr>
+<tr><td><a href="https://www.linkedin.com/comm/jobs/view/4077777777/">PLC Programmer</a>
+<p>MDT Technical Placements · Brackenfell, Western Cape, South Africa</p></td></tr>
+<tr><td><a href="https://www.linkedin.com/comm/jobs/view/4055555555/">Python Developer</a>
+<p>Remote Co · London, England, United Kingdom</p></td></tr>
+<tr><td><a href="https://www.linkedin.com/comm/jobs/alerts">Manage alerts</a></td></tr></table></body></html>"""
+
+PNET_ALERT_HTML = """<div><a href="https://www.pnet.co.za/jobs--Automation-Technician-Bellville-Acme--1234567-inline.html?utm=mail">
+Automation Technician</a><div>Acme Engineering</div><div>Bellville</div></div>
+<div><a href="https://www.pnet.co.za/jobs--Mechatronics-Graduate-Paarl-Fruitco--7654321-inline.html">Mechatronics Graduate</a>
+<div>Fruitco</div><div>Paarl</div></div>"""
+
+
+class AlertTests(unittest.TestCase):
+    def msg(self, sender, subject, html="", body=""):
+        return {"sender": sender, "subject": subject, "html": html, "body": body, "date": "2026-12-07T10:00:00+02:00",
+                "msg_id": "<m@x>"}
+
+    def test_linkedin_alert(self):
+        jobs = alerts.parse(self.msg("LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>",
+                                     "Junior Robotics Engineer: Aerobotics and more", LINKEDIN_ALERT_HTML), SEARCH)
+        by_id = {j["id"]: j for j in jobs}
+        first = by_id["alert:linkedin:4012345678"]
+        self.assertEqual((first["title"], first["company"]), ("Junior Robotics Engineer", "Aerobotics"))
+        self.assertEqual(first["url"], "https://www.linkedin.com/jobs/view/4012345678/")
+        self.assertEqual(first["region"], "South Africa")
+        self.assertNotIn("alert:linkedin:4099999999", by_id)  # senior title dropped
+        self.assertEqual(by_id["alert:linkedin:4077777777"]["company"], "MDT Technical Placements")
+        self.assertEqual(by_id["alert:linkedin:4055555555"]["region"], "UK")
+
+    def test_pnet_alert_and_single_email(self):
+        jobs = alerts.parse(self.msg("PNet <alerts@pnet.co.za>", "New jobs for you", PNET_ALERT_HTML), SEARCH)
+        self.assertEqual([(j["title"], j["company"], j["location"]) for j in jobs],
+                         [("Automation Technician", "Acme Engineering", "Bellville"),
+                          ("Mechatronics Graduate", "Fruitco", "Paarl")])
+        self.assertEqual(jobs[0]["url"],
+                         "https://www.pnet.co.za/jobs--Automation-Technician-Bellville-Acme--1234567-inline.html")
+        # One job link in a normal email is a message for the tracker, not an alert
+        single = PNET_ALERT_HTML.split("<div><a href=\"https://www.pnet.co.za/jobs--Mecha")[0]
+        self.assertIsNone(alerts.parse(self.msg("PNet <info@pnet.co.za>", "Your application was viewed", single), SEARCH))
+        # LinkedIn messages are not alerts
+        self.assertIsNone(alerts.parse(self.msg("LinkedIn <messages-noreply@linkedin.com>", "New message",
+                                                LINKEDIN_ALERT_HTML), SEARCH))
+
+    def test_plain_text_alert(self):
+        body = ("Your job alert\n\nJunior Robotics Engineer\nAerobotics\nCape Town, Western Cape, South Africa\n"
+                "View job: https://www.linkedin.com/comm/jobs/view/4012345678/?trackingId=x\n")
+        jobs = alerts.parse(self.msg("jobalerts-noreply@linkedin.com", "Jobs for you", body=body), SEARCH)
+        self.assertEqual((jobs[0]["title"], jobs[0]["company"], jobs[0]["location"]),
+                         ("Junior Robotics Engineer", "Aerobotics", "Cape Town, Western Cape, South Africa"))
+
+    def test_gmail_links(self):
+        self.assertEqual(mail.gmail_link("me@gmail.com", "1a2517c5253082d1"),
+                         "https://mail.google.com/mail/?authuser=me@gmail.com#all/1a2517c5253082d1")
+        self.assertIn("#search/rfc822msgid%3A%3Cabc%40x.com%3E", mail.gmail_link("me@gmail.com", None, "<abc@x.com>"))
+        self.assertEqual(mail.GM_ID_RE.search(b"7 (X-GM-MSGID 1883938154624352977 UID 9 BODY[] {5}").group(1),
+                         b"1883938154624352977")
 
 
 if __name__ == "__main__":

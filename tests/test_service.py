@@ -1,5 +1,6 @@
 """End-to-end test of the JobHunter service with the network, Claude,
 Gmail and the browser all replaced by fakes."""
+import copy
 import os
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from hunter import ai, config, mail, service, sources  # noqa: E402
+from hunter import ai, config, feeds, mail, service, sources  # noqa: E402
 from test_core import ADZUNA_SAMPLE, REMOTIVE_SAMPLE  # noqa: E402
 
 SECRETS = {"adzuna_app_id": "id", "adzuna_app_key": "key", "gmail_app_password": "abcd efgh ijkl mnop"}
@@ -253,7 +254,7 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn("pta", left)
         self.assertTrue({"ct", "wc", "kept"} <= left)
 
-    def test_paywalled_and_blocked_adverts_are_dropped(self):
+    def test_paywalled_adverts_stay_but_are_marked(self):
         self.hunter.settings["regions"] = {"South Africa": ["adzuna:za"]}
         self.hunter.settings["region_order"] = ["South Africa"]
         search = self.hunter.settings["search"]
@@ -261,8 +262,6 @@ class ServiceTest(unittest.TestCase):
             dict(ADZUNA_SAMPLE["results"][0], id="1", redirect_url="https://www.adzuna.co.za/land/ad/1"),
             dict(ADZUNA_SAMPLE["results"][0], id="2", title="Graduate Robotics Engineer",
                  company={"display_name": "Paywall Co"}, redirect_url="https://www.adzuna.co.za/land/ad/2"),
-            dict(ADZUNA_SAMPLE["results"][0], id="3", title="PLC Programmer", company={"display_name": "Placements24"},
-                 redirect_url="https://www.adzuna.co.za/land/ad/3"),
         ]}
         sites = {"https://www.adzuna.co.za/land/ad/1": "PNet", "https://www.adzuna.co.za/land/ad/2": "Jobbi"}
         with mock.patch.object(sources, "fetch_adzuna", lambda c, r, s, i, k, **kw: sources.parse_adzuna(sample, c, r, search)), \
@@ -270,9 +269,16 @@ class ServiceTest(unittest.TestCase):
              mock.patch.object(service.time, "sleep", lambda s: None):
             self.hunter.refresh_jobs()
             self._wait()
-        jobs = self.hunter.db.list_jobs()
-        self.assertEqual([j["id"] for j in jobs], ["adzuna:1"])
-        self.assertEqual(jobs[0]["via_site"], "PNet")
+        jobs = {j["id"]: j for j in self.hunter.list_jobs("South Africa")}
+        self.assertEqual(set(jobs), {"adzuna:1", "adzuna:2"})
+        self.assertFalse(jobs["adzuna:1"]["paywalled"])
+        self.assertTrue(jobs["adzuna:2"]["paywalled"])
+        # Easy Apply checks first and offers a search for the original advert
+        with mock.patch.object(sources, "check_link", lambda url, search: {"ok": False, "site": "Jobbi",
+                                                                           "reason": "paid site"}):
+            res = self.hunter.check_apply("adzuna:2")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["search_url"].startswith("https://www.google.com/search?q=%22Graduate+Robotics+Engineer%22"))
 
     def test_block_company_hides_its_jobs(self):
         self._add_jobs(3)
@@ -316,10 +322,76 @@ class ServiceTest(unittest.TestCase):
         config.SETTINGS_PATH.write_text(json.dumps({"regions": {"Europe": ["de", "nl", "fr"]}}), encoding="utf-8")
         settings = config.load_settings()
         self.assertEqual(settings["regions"], config.DEFAULT_REGIONS)
-        self.assertEqual(settings["settings_version"], 3)
+        self.assertEqual(settings["settings_version"], config.SETTINGS_VERSION)
         self.assertIn("architect", settings["search"]["senior_words"])
         saved = json.loads(config.SETTINGS_PATH.read_text(encoding="utf-8"))
         self.assertEqual(saved["regions"]["Europe"], ["arbeitnow"])
+
+    def test_version_3_settings_get_the_new_sources(self):
+        import json
+        old = {"settings_version": 3, "regions": {"South Africa": ["adzuna:za"], "UK": ["reed"], "Remote": ["remotive"]},
+               "search": {"exclude_companies": ["Placements24", "Spam Ltd"]}}
+        config.SETTINGS_PATH.write_text(json.dumps(old), encoding="utf-8")
+        s = config.load_settings()
+        self.assertEqual(s["regions"]["South Africa"], ["jsearch:za", "careerjet:za", "jooble:za", "boards", "adzuna:za"])
+        self.assertEqual(s["regions"]["UK"], ["reed", "careerjet:gb"])
+        self.assertEqual(s["regions"]["Remote"], ["remotive", "himalayas", "remoteok", "weworkremotely"])
+        self.assertEqual(s["search"]["exclude_companies"], ["Spam Ltd"])
+        self.assertTrue(s["company_boards"])
+
+    def test_keyed_sources_wait_for_a_key_and_respect_limits(self):
+        self.hunter.settings["regions"] = {"South Africa": ["jsearch:za"]}
+        self.hunter.settings["region_order"] = ["South Africa"]
+        self.hunter.settings["jsearch_daily_limit"] = 3
+        self.hunter.settings["location_rules"] = copy.deepcopy(config.DEFAULTS["location_rules"])
+        calls = []
+
+        def fake(cc, region, search, key, query, remote=False):
+            calls.append((query, remote))
+            n = str(len(calls))
+            return feeds.parse_jsearch({"data": [dict(JSEARCH_ONE, job_id=n, job_title="Junior Automation Engineer " + n)]},
+                                       cc, region, search)
+        with mock.patch.object(feeds, "fetch_jsearch", fake), mock.patch.object(service.time, "sleep", lambda s: None):
+            self.hunter.refresh_jobs()   # no key yet: skipped quietly
+            self._wait()
+            self.assertEqual(calls, [])
+            SECRETS["jsearch_api_key"] = "k"
+            try:
+                for _ in range(2):
+                    self.hunter.refresh_jobs()
+                    self._wait()
+            finally:
+                SECRETS.pop("jsearch_api_key")
+        self.assertEqual(len(calls), 3)  # daily limit of 3, two searches per refresh
+        self.assertEqual([r for _, r in calls], [False, True, False])
+        self.assertNotEqual(calls[0][0], calls[2][0])  # the search word rotates
+        self.assertEqual(len(self.hunter.list_jobs("South Africa")), 3)
+
+    def test_job_alert_emails_become_listings(self):
+        from test_core import LINKEDIN_ALERT_HTML
+        alert = {"uid": 10, "msg_id": "<alert@x>", "sender": "LinkedIn <jobalerts-noreply@linkedin.com>",
+                 "subject": "New jobs", "date": "2026-12-07T09:00:00+00:00", "body": "", "html": LINKEDIN_ALERT_HTML,
+                 "gmail_id": "abc"}
+        reply = {"uid": 11, "msg_id": "<r@x>", "sender": "LinkedIn <messages-noreply@linkedin.com>",
+                 "subject": "Thandi sent you a message", "date": "2026-12-07T09:05:00+00:00",
+                 "body": "Hi Leo, are you open to a role?", "html": "", "gmail_id": "1a2517c5253082d1"}
+        with mock.patch.object(mail, "fetch_new", lambda *a, **k: [alert, reply]), \
+             mock.patch.object(service.JobHunter, "summarize_now", lambda self: None):
+            self.hunter._check_mail()
+        sa = {j["id"] for j in self.hunter.list_jobs("South Africa")}
+        self.assertIn("alert:linkedin:4012345678", sa)
+        self.assertIn("alert:linkedin:4077777777", sa)  # Brackenfell is near home
+        self.assertNotIn("alert:linkedin:4055555555", sa)
+        other = self.hunter.tracker()["other"]
+        self.assertEqual([u["subject"] for u in other], ["Thandi sent you a message"])  # the alert isn't a message
+        self.assertEqual(other[0]["gmail_url"], "https://mail.google.com/mail/?authuser=me@gmail.com#all/1a2517c5253082d1")
+        # Alert jobs survive the clean-up even without a search word in the title
+        self.hunter.prune()
+        self.assertIn("alert:linkedin:4077777777", {j["id"] for j in self.hunter.list_jobs("South Africa")})
+
+
+JSEARCH_ONE = {"job_title": "Junior Automation Engineer", "employer_name": "Acme", "job_city": "Paarl",
+               "job_country": "ZA", "job_description": "plc python", "job_apply_link": "https://acme.example/1"}
 
 
 if __name__ == "__main__":
