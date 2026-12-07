@@ -16,7 +16,7 @@ A Windows tray app that finds jobs for you, shows the pay before and after tax, 
 - **Pay before and after tax**: monthly gross and take-home pay. South Africa uses the SARS 2026/27 tables plus UIF. The UK uses 2026/27 income tax and National Insurance. Europe uses the OECD average tax rate for that country, so it is marked as a rough estimate.
 - **Click a job to open it** where it was posted.
 - **Easy Apply**: writes a cover letter for that job from your CV. If the advert has an email address it saves a Gmail draft with the letter and your CV attached. Otherwise it copies the letter, opens the listing and shows your CV file so you can upload it. **Nothing is ever sent for you.** You check it and press Send yourself.
-- **Tracker**: checks Gmail every 30 minutes, matches replies to your applications and tells you about interviews, tests, offers and rejections. LinkedIn messages are picked up through LinkedIn's notification emails.
+- **Tracker**: checks Gmail every 30 minutes, matches replies to your applications and tells you about interviews, tests, offers and rejections. LinkedIn messages are picked up through LinkedIn's notification emails. An email only counts as a reply when the sender or subject names the company or the job, and marketing mail from job ad sites is skipped. If it still gets one wrong, press **Not about this job** and the status goes back.
 - **My info**: one click copy for your name, email, phone, LinkedIn, GitHub and CV files.
 - **Tray and hotkey**: lives in the system tray. Press **Ctrl+Alt+J** to show or hide it (you can change the hotkey).
 

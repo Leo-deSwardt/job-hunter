@@ -74,6 +74,10 @@ class JSApi:
     def block_company(self, company):
         return self._hunter.block_company(company)
 
+    @safe
+    def ignore_update(self, update_id):
+        return self._hunter.ignore_update(int(update_id))
+
     # --- easy apply ---
     @safe
     def draft_letter(self, job_id):
