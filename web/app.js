@@ -27,6 +27,7 @@ const SOURCES = {
 const REGION_TITLE = {
   "South Africa": "South Africa", UK: "United Kingdom", Europe: "Europe", Remote: "Remote worldwide",
 };
+const TRACKER_TEXT = { saved: "Not sent (back to list)", dismissed: "Remove" };
 const KIND_TEXT = {
   interview: "Interview", assessment: "Assessment", offer: "Offer", rejection: "Rejection",
   received: "Received", message: "Message",
@@ -152,7 +153,8 @@ function cardHtml(j) {
       <button class="btn primary small" data-act="apply">Easy Apply</button>
       <button class="btn small" data-act="open">Open listing</button>
       <div class="spacer"></div>
-      <span class="muted small">via ${esc(j.source)}</span>
+      <span class="muted small">via ${esc(j.source)}${j.via_site ? " to " + esc(j.via_site) : ""}</span>
+      <button class="icon-btn" data-act="block" title="Hide every job from ${esc(j.company)}">\u2298</button>
       <button class="icon-btn${saved ? " on" : ""}" data-act="save" title="${saved ? "Unsave" : "Save"}">${saved ? "★" : "☆"}</button>
       <button class="icon-btn" data-act="${j.status === "dismissed" ? "restore" : "dismiss"}" title="${j.status === "dismissed" ? "Bring back" : "Not interested"}">${j.status === "dismissed" ? "↺" : "✕"}</button>
     </div>
@@ -170,6 +172,12 @@ async function onCardClick(e) {
   else if (act === "save") { await call("set_status", id, btn.classList.contains("on") ? "new" : "saved"); loadJobs(); refreshCounts(); }
   else if (act === "dismiss") { card.remove(); await call("set_status", id, "dismissed"); refreshCounts(); }
   else if (act === "restore") { card.remove(); await call("set_status", id, "new"); refreshCounts(); }
+  else if (act === "block") {
+    const company = card.querySelector(".meta b").textContent;
+    if (!confirm(`Hide every job from ${company}? You can undo this in Settings.`)) return;
+    const res = await call("block_company", company);
+    if (res) { state.settings = res; toast(`Hidden all jobs from ${company}`); loadJobs(); refreshCounts(); }
+  }
 }
 
 /* ---------- Easy Apply ---------- */
@@ -258,8 +266,8 @@ async function loadTracker() {
 }
 
 function appHtml(a) {
-  const opts = ["prepared", "applied", "interview", "offer", "rejected"]
-    .map(s => `<option value="${s}"${s === a.status ? " selected" : ""}>${STATUS_TEXT[s]}</option>`).join("");
+  const opts = ["prepared", "applied", "interview", "offer", "rejected", "saved", "dismissed"]
+    .map(s => `<option value="${s}"${s === a.status ? " selected" : ""}>${TRACKER_TEXT[s] || STATUS_TEXT[s]}</option>`).join("");
   const when = a.applied_at ? "Applied " + ago(a.applied_at) : "Not sent yet";
   const ups = a.updates.length
     ? `<div class="updates">${a.updates.map(updateHtml).join("")}</div>`
@@ -343,6 +351,7 @@ function fillSettings() {
   $$("[data-p]").forEach(el => { el.value = s.profile[el.dataset.p] || ""; });
   $("#s-keywords").value = (s.search.keywords || []).join("\n");
   $("#s-exclude").value = (s.search.exclude_words || []).join("\n");
+  $("#s-companies").value = (s.search.exclude_companies || []).join("\n");
   $("#s-keep").value = s.search.keep_days;
   $("#s-days").value = s.search.max_days_old;
   $("#s-results").value = s.search.results_per_country;
@@ -377,6 +386,7 @@ async function saveSettings() {
   $$("[data-p]").forEach(el => { s.profile[el.dataset.p] = el.value.trim(); });
   s.search.keywords = $("#s-keywords").value.split("\n").map(x => x.trim()).filter(Boolean);
   s.search.exclude_words = $("#s-exclude").value.split("\n").map(x => x.trim()).filter(Boolean);
+  s.search.exclude_companies = $("#s-companies").value.split("\n").map(x => x.trim()).filter(Boolean);
   s.search.keep_days = Math.max(7, +$("#s-keep").value || 45);
   s.search.max_days_old = +$("#s-days").value || 14;
   s.search.results_per_country = Math.min(50, +$("#s-results").value || 50);
