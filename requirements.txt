@@ -1,0 +1,5 @@
+pystray
+pillow
+pywebview
+keyboard
+keyring

@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "Your Name",
+    "email": "you@example.com",
+    "phone": "+27 00 000 0000",
+    "location": "City, Country",
+    "citizenship": "Your citizenship",
+    "github": "https://github.com/you",
+    "linkedin": "https://www.linkedin.com/in/you",
+    "portfolio": "",
+    "cv_sa": "C:\\path\\to\\CV.pdf",
+    "cv_uk": "C:\\path\\to\\CV (UK).pdf",
+    "headline": "Your headline",
+    "summary": "Two or three sentences about your skills and the jobs you want."
+  },
+  "gmail_address": "you@gmail.com"
+}
