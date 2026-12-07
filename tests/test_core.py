@@ -492,6 +492,28 @@ class FeedTests(unittest.TestCase):
                          "robotics jobs near Stellenbosch, South Africa")
         self.assertEqual(feeds.jsearch_query("plc", rule, "za", True), "plc remote jobs in South Africa")
 
+    def test_jsearch_tries_the_older_address_and_keeps_the_reason(self):
+        tried = []
+
+        def fake(url, **kw):
+            tried.append(url)
+            if url.endswith("search-v2"):
+                raise feeds.urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+            return JSEARCH_SAMPLE
+        with mock.patch.object(feeds, "request_json", fake):
+            jobs = feeds.fetch_jsearch("za", "South Africa", SEARCH, "k", "robotics jobs in South Africa")
+        self.assertEqual(len(tried), 2)
+        self.assertEqual(len(jobs), 1)
+
+        class Body:
+            def read(self, n=-1):
+                return b'{"message": "You are not subscribed to this API."}'
+        err = feeds.urllib.error.HTTPError("u", 403, "Forbidden", {}, Body())
+        with mock.patch.object(feeds.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(feeds.urllib.error.HTTPError) as ctx:
+                feeds.request("https://api.example/x")
+        self.assertIn("not subscribed", ctx.exception.detail)
+
     def test_careerjet_and_jooble(self):
         cj = {"type": "JOBS", "jobs": [{"title": "Graduate PLC Programmer", "company": "Festo", "date":
               "Fri, 05 Dec 2026 10:00:00 GMT", "description": "automation", "locations": "Cape Town",
