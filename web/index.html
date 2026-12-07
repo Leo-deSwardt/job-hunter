@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src 'self' data:;">
+<title>Job Hunter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="titlebar" class="pywebview-drag-region">
+  <svg class="logo" viewBox="0 0 24 24" width="18" height="18"><rect x="2" y="7" width="20" height="14" rx="3" fill="currentColor"/><rect x="8" y="3" width="8" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="2" y="12" width="20" height="2" fill="#0b0b0f"/></svg>
+  <span id="title">Job Hunter</span>
+  <span id="status-dot"></span>
+  <span id="status-text">Ready</span>
+  <div class="spacer"></div>
+  <button class="tb-btn" id="refresh-btn" title="Find new jobs now">
+    <svg viewBox="0 0 24 24" width="16" height="16"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+  <button class="tb-btn" id="hotkey-btn" title="Change the show/hide hotkey"><span id="hotkey-label">ctrl+alt+j</span></button>
+  <button class="tb-btn" id="hide-btn" title="Hide (Esc)">&#x2715;</button>
+</div>
+
+<div id="layout">
+  <nav id="sidebar">
+    <div class="nav-label">Listings</div>
+    <button class="nav-item active" data-view="region" data-region="South Africa"><span class="chip za">ZA</span>South Africa<span class="count" data-count="South Africa"></span></button>
+    <button class="nav-item" data-view="region" data-region="UK"><span class="chip gb">UK</span>United Kingdom<span class="count" data-count="UK"></span></button>
+    <button class="nav-item" data-view="region" data-region="Europe"><span class="chip eu">EU</span>Europe<span class="count" data-count="Europe"></span></button>
+    <button class="nav-item" data-view="region" data-region="Remote"><span class="chip rm">&#x1F310;</span>Remote<span class="count" data-count="Remote"></span></button>
+    <div class="nav-label">Applying</div>
+    <button class="nav-item" data-view="tracker"><span class="chip tr">&#x2713;</span>Tracker<span class="badge hidden" id="tracker-badge"></span></button>
+    <button class="nav-item" data-view="info"><span class="chip in">ME</span>My info</button>
+    <button class="nav-item" data-view="settings"><span class="chip st">&#x2699;</span>Settings</button>
+    <div class="sidebar-foot">
+      <div id="last-refresh">Jobs: not searched yet</div>
+      <div id="last-mail">Email: not checked yet</div>
+    </div>
+  </nav>
+
+  <main id="main">
+    <!-- Listings -->
+    <section id="view-region" class="view">
+      <div class="toolbar">
+        <h1 id="region-title">South Africa</h1>
+        <input id="search" type="search" placeholder="Search title, company or place">
+        <select id="list-view">
+          <option value="open">New and saved</option>
+          <option value="saved">Saved only</option>
+          <option value="dismissed">Dismissed</option>
+        </select>
+        <select id="sort">
+          <option value="fit">Best match</option>
+          <option value="newest">Newest</option>
+          <option value="pay">Highest pay</option>
+        </select>
+      </div>
+      <div id="setup-hint" class="hint hidden"></div>
+      <div id="job-list" class="list"></div>
+      <div id="source-credit" class="credit"></div>
+    </section>
+
+    <!-- Tracker -->
+    <section id="view-tracker" class="view hidden">
+      <div class="toolbar">
+        <h1>Tracker</h1>
+        <div class="spacer"></div>
+        <button class="btn" id="check-mail-btn">Check email now</button>
+      </div>
+      <p class="muted small" id="tracker-note">Gmail is checked every 30 minutes. LinkedIn messages show up through LinkedIn's notification emails.</p>
+      <div id="tracker-list" class="list"></div>
+      <h2 class="section-title">Other job emails</h2>
+      <div id="other-list" class="list"></div>
+    </section>
+
+    <!-- My info -->
+    <section id="view-info" class="view hidden">
+      <div class="toolbar"><h1>My info</h1><div class="spacer"></div><span class="muted small">Click Copy and paste it into any form</span></div>
+      <div id="info-grid" class="info-grid"></div>
+    </section>
+
+    <!-- Settings -->
+    <section id="view-settings" class="view hidden">
+      <div class="toolbar"><h1>Settings</h1><div class="spacer"></div><button class="btn primary" id="save-settings">Save</button></div>
+      <div class="settings">
+        <fieldset>
+          <legend>Profile</legend>
+          <label>Full name<input data-p="name"></label>
+          <label>Email<input data-p="email"></label>
+          <label>Phone<input data-p="phone"></label>
+          <label>Location<input data-p="location"></label>
+          <label>Citizenship<input data-p="citizenship"></label>
+          <label>Headline<input data-p="headline"></label>
+          <label class="wide">Short summary (used to judge fit and in letters)<textarea data-p="summary" rows="5"></textarea></label>
+          <label>LinkedIn<input data-p="linkedin"></label>
+          <label>GitHub<input data-p="github"></label>
+          <label>Portfolio<input data-p="portfolio"></label>
+          <label class="wide">CV for South Africa<span class="row"><input data-p="cv_sa"><button class="btn" data-browse="cv_sa">Browse</button></span></label>
+          <label class="wide">CV for UK, Europe and remote<span class="row"><input data-p="cv_uk"><button class="btn" data-browse="cv_uk">Browse</button></span></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Job search</legend>
+          <label>Search words, one per line<textarea id="s-keywords" rows="8"></textarea></label>
+          <label>Never show titles with these words, one per line<textarea id="s-exclude" rows="8"></textarea></label>
+          <label>Ignore jobs older than (days)<input id="s-days" type="number" min="1" max="60"></label>
+          <label>Results per country<input id="s-results" type="number" min="10" max="50"></label>
+          <label>Refresh listings every (hours)<input id="s-refresh" type="number" min="1" max="48"></label>
+          <label>Clear out listings older than (days)<input id="s-keep" type="number" min="7" max="120"></label>
+          <label class="check"><input id="s-claude" type="checkbox"> Use Claude for summaries and cover letters</label>
+          <label class="wide">Sources per region (adzuna:za, adzuna:gb, adzuna:de and so on, reed, arbeitnow, arbeitnow_uk, remotive, jobicy)
+            <span class="regions">
+              <span>South Africa<input data-region="South Africa"></span>
+              <span>UK<input data-region="UK"></span>
+              <span>Europe<input data-region="Europe"></span>
+              <span>Remote<input data-region="Remote"></span>
+            </span>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Adzuna (South Africa)</legend>
+          <p class="muted small">New Adzuna keys get 25 test calls. Each search of one country uses one call, so Job Hunter only searches as many times a day as you allow here. With a paid plan raise the limit and add more countries above. <a href="#" data-url="https://developer.adzuna.com/admin/access_details">Open your Adzuna dashboard</a></p>
+          <label>App ID<input id="adzuna-id" type="password" autocomplete="off"></label>
+          <label>App Key<input id="adzuna-key" type="password" autocomplete="off"></label>
+          <label>Adzuna searches allowed per day<input id="s-adzuna-limit" type="number" min="0" max="500"></label>
+          <p class="muted small" id="adzuna-usage"></p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Reed (UK jobs, free key)</legend>
+          <p class="muted small">Sign up for a free jobseeker API key and paste it here. <a href="#" data-url="https://www.reed.co.uk/developers/jobseeker">Get a Reed key</a></p>
+          <label>Reed API key<input id="reed-key" type="password" autocomplete="off"></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Gmail tracker</legend>
+          <p class="muted small">Needs 2-step verification and an app password. Job Hunter only reads your inbox and saves drafts. It never sends mail. <a href="#" data-url="https://myaccount.google.com/apppasswords">Make an app password</a></p>
+          <label>Gmail address<input id="gmail-address"></label>
+          <label>App password<input id="gmail-pass" type="password" autocomplete="off"></label>
+          <label>Check every (minutes)<input id="s-mail" type="number" min="5" max="240"></label>
+          <span class="row"><button class="btn" id="test-gmail">Test connection</button><span id="gmail-result" class="muted small"></span></span>
+        </fieldset>
+
+        <fieldset>
+          <legend>App</legend>
+          <p class="muted small">Your data, letters and log live in <a href="#" id="data-folder">this folder</a>. Passwords and keys are kept in Windows Credential Manager.</p>
+          <p class="muted small" id="claude-status"></p>
+        </fieldset>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Easy Apply dialog -->
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <div id="m-title" class="m-title"></div>
+        <div id="m-company" class="muted"></div>
+      </div>
+      <button class="tb-btn" id="m-close">&#x2715;</button>
+    </div>
+    <div id="m-loading" class="loading"><div class="spinner"></div>Writing your cover letter...</div>
+    <div id="m-body" class="hidden">
+      <label class="m-label">Cover letter (edit anything you like)</label>
+      <textarea id="m-letter" rows="14"></textarea>
+      <div class="m-grid">
+        <label class="m-label">Send to email (leave empty to apply on the website)<input id="m-to" placeholder="recruiter@company.com"></label>
+        <div class="m-cv" id="m-cv"></div>
+      </div>
+      <p class="muted small" id="m-howto"></p>
+      <div class="m-actions">
+        <button class="btn" id="m-copy">Copy letter</button>
+        <button class="btn" id="m-open">Open listing</button>
+        <div class="spacer"></div>
+        <button class="btn primary" id="m-apply">Prepare application</button>
+        <button class="btn good" id="m-sent">I sent it</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
