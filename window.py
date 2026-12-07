@@ -70,6 +70,10 @@ class JSApi:
     def set_status(self, job_id, status):
         return self._hunter.set_status(job_id, status)
 
+    @safe
+    def block_company(self, company):
+        return self._hunter.block_company(company)
+
     # --- easy apply ---
     @safe
     def draft_letter(self, job_id):
