@@ -281,6 +281,36 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(left, {"Firm 0", "Firm 2"})
         self.assertIn("Firm 1", self.hunter.settings["search"]["exclude_companies"])
 
+    def _applied_job(self):
+        base = {"source": "Adzuna", "region": "South Africa", "country": "za", "location": "Cape Town", "url": "u"}
+        self.hunter.db.upsert_jobs([dict(base, id="j1", title="Mechatronics Engineer",
+                                         company="Exceed Human Resource Consultants", description="plc")])
+        self.hunter.db.update_job("j1", status="applied")
+
+    def test_not_about_this_job_undoes_the_status(self):
+        from hunter import monitor
+        self._applied_job()
+        monitor.process([{"msg_id": "<x>", "sender": "Exceed HR <jobs@exceedhr.co.za>",
+                          "subject": "Mechatronics Engineer", "body": "Can we book an interview?",
+                          "date": "2026-12-07"}], self.hunter.db)
+        self.assertEqual(self.hunter.db.get_job("j1")["status"], "interview")
+        uid = self.hunter.db.updates_for("j1")[0]["id"]
+        self.assertTrue(self.hunter.ignore_update(uid))
+        self.assertEqual(self.hunter.db.get_job("j1")["status"], "applied")
+        self.assertEqual(self.hunter.db.updates_for("j1"), [])
+        self.assertEqual(self.hunter.db.unmatched_updates(), [])
+
+    def test_old_job_site_match_is_cleaned_up(self):
+        # What an older version stored for Leo: a JobLeads email set the job to interview
+        self._applied_job()
+        self.hunter.db.add_update("j1", "gmail", "2026-12-07T18:58:35+00:00",
+                                  "Jan Hendrik von Ahlen | JobLeads <jvonahlen@jobs.jobleads.com>",
+                                  "Welcome, Leo", "...", "interview", "<old>")
+        self.hunter.db.update_job("j1", status="interview")
+        self.hunter._clean_updates()
+        self.assertEqual(self.hunter.db.get_job("j1")["status"], "applied")
+        self.assertEqual(self.hunter.db.updates_for("j1"), [])
+
     def test_old_settings_are_upgraded(self):
         import json
         config.SETTINGS_PATH.write_text(json.dumps({"regions": {"Europe": ["de", "nl", "fr"]}}), encoding="utf-8")

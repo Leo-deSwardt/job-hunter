@@ -250,6 +250,30 @@ class MonitorTests(unittest.TestCase):
         monitor.process(msgs, self.db)
         self.assertEqual(self.db.get_job("adzuna:123")["status"], "offer")
 
+    def test_job_site_marketing_is_ignored(self):
+        # The real case: a JobLeads welcome email repeated the job title and company
+        msgs = [{"msg_id": "<e>", "sender": "Jan | JobLeads <jvonahlen@jobs.jobleads.com>",
+                 "subject": "Welcome, Leo, let's pick up where you started",
+                 "body": "The role that caught your eye: Junior Robotics Engineer at RoboCo. "
+                         "Take the next step and prepare for your interview.", "date": "2026-12-07"}]
+        self.assertEqual(monitor.process(msgs, self.db), [])
+        self.assertEqual(self.db.get_job("adzuna:123")["status"], "applied")
+
+    def test_mention_only_in_the_body_does_not_match(self):
+        msgs = [{"msg_id": "<f>", "sender": "Careers Digest <news@digest.example>", "subject": "Jobs you might like",
+                 "body": "Junior Robotics Engineer at RoboCo. Ace your interview with these tips.",
+                 "date": "2026-12-07"}]
+        self.assertIsNone(monitor.match_application(msgs[0], self.db.applications()))
+        monitor.process(msgs, self.db)
+        self.assertEqual(self.db.get_job("adzuna:123")["status"], "applied")
+
+    def test_reply_from_the_company_records_previous_status(self):
+        msgs = [{"msg_id": "<g>", "sender": "hr@roboco.co.za", "subject": "Your application",
+                 "body": "We would like to invite you to an interview.", "date": "2026-12-07"}]
+        monitor.process(msgs, self.db)
+        u = self.db.updates_for("adzuna:123")[0]
+        self.assertEqual((u["kind"], u["prev_status"]), ("interview", "applied"))
+
     def test_linkedin_message_is_kept_and_spam_ignored(self):
         msgs = [
             {"msg_id": "<c>", "sender": "LinkedIn <messages-noreply@linkedin.com>",
